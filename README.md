@@ -24,7 +24,7 @@ Panes live on the devhost, so they survive a disconnect, and a split opens in th
 |---|---|---|
 | `client` | macOS | WezTerm, `dev` (project launcher), `fwd` (ssh port forwards), VS Code Remote SSH settings, Brewfile, macOS defaults |
 | `devhost` | Arch Linux | source code, Neovim LSP servers, WezTerm mux server, Claude Code / Codex, pacman packages |
-| `desktop` | Arch Linux used directly, at its own screen | its own WezTerm config, MacBook trackpad settings |
+| `desktop` | Arch Linux used directly, at its own screen | its own WezTerm config, MacBook trackpad settings, zram swap, power profiles |
 | `common` | all | git config and hooks, fish, starship, Neovim config |
 
 ## Verified by CI
@@ -163,13 +163,17 @@ systemctl --user enable --now lapkbd.service
 
 For a MacBook running KDE Plasma. `make deploy` with the `desktop` role writes the trackpad settings in `desktop/arch/deploy.sh` to `~/.config/kcminputrc`, and they take effect at the next login. It overwrites only those keys, so a change made in System Settings to one of them lasts until the next deploy. Keep the values you want in the script.
 
+### Swap and power on a laptop
+
+`make init` with the `desktop` role installs `zram-generator` and `power-profiles-daemon`. It puts `desktop/arch/system/zram-generator.conf` in `/etc/systemd/` (compressed swap in RAM, up to half of it), and enables `power-profiles-daemon`, so KDE's battery applet can switch between power saver, balanced and performance. Change the zram size in that file and run `make init` again; it recreates `zram0` only when the file changed.
+
 ## Layout
 
 ```text
 common/   always       nvim, fish, starship, git (config, hooks, ignore)
 client/   the client   WezTerm, dev, fwd, wezterm-match; macOS: Brewfile, defaults, VS Code
 devhost/  the devhost  project-path, vserve, WezTerm mux server, Claude Code, gh, Go / mise, packages
-desktop/  local Arch   WezTerm, trackpad settings
+desktop/  local Arch   WezTerm, trackpad settings, zram, power-profiles-daemon
 lib/dotfiles.sh        deploy / check / init / list
 ```
 
