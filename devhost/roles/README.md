@@ -166,7 +166,7 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 | `inbox route <id> --to PROJECT` | オーナー | オーナーのキューの行を、プロジェクトに渡す |
 | `inbox list [--target T]` | 誰でも | state と理由ごとの件数。本文は出さない |
 | `inbox watch [--target T] [--once]` | PM | 新しい行ごとに 1 行を出す |
-| `inbox task new <id> --claim TOKEN --repo 名前... [--title 題] [--criterion 文...]` | PM | 取った行をタスクにする。タスクの作成、元の行の記録、行の削除を 1 つのトランザクションで。`--repo` はプロジェクトのリポジトリの名前 |
+| `inbox task new <id> --claim TOKEN [--repo 名前...] [--title 題] [--criterion 文...]` | PM | 取った行をタスクにする。タスクの作成、元の行の出所の記録、行の削除を 1 つのトランザクションで。`--repo` はタスクが触るリポジトリの名前で、触らない依頼（質問、調査）では省く |
 | `inbox task attach <id> --claim TOKEN --to タスク` | PM | 取った行を、未完了のタスクに足す。行は消える |
 | `inbox task show <タスク>` | PM | タスク、元の行、合格条件ごとの結果と証拠、ゴール（すべて met のときだけ `met`）を出す |
 | `inbox task list [--all]` | PM | プロジェクトの未完了のタスク（`--all` で閉じたものも） |
@@ -179,6 +179,7 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 - **タスクの書き込みは、読んだときの版（`--rev`。`task show` が出す）を要る。** その間に誰かが書き換えていれば拒む。
 - `next` は、取った行と同じ Issue・PR（GitHub の `issues/N` と `pull/N` は同じ番号）を指す未完了のタスクを、本文のあとに `candidate:` の行で出す。足すかどうかは PM が決める。題名だけでは候補にしない。
 - タスクにした行のキーは、`seenDays` を過ぎても `seen` に残る。同じイベントがあとから届いても、行もタスクも増えない。
+- タスクには、元の行の出所（入口、`trust`、送り主、URL、リンク）を残す。本文は、オーナーの言葉（`trust: owner`）だけを残す。外から来た本文は、元の Issue や Slack で読む。
 - `trust: other` の行は、タスクにも、タスクへの追記にもできない（オーナーに上げる）。タスクの題名は、`--title` がなければ参照（`github:o/r#N`）か `row N` で、行の題名は使わない。
 - タスクの `--target` は呼んだ側の申告で、プロジェクトどうしの隔離ではない。別のプロジェクトの名前では、そのタスクを読めず書けないだけ。
 - **`done`、`release`、`escalate` は、`next` が出したトークンを要る。** リースが切れて別の PM が取り直した行を、前の PM が消したり動かしたりできないようにするため。トークンは `next` の出力から、そのまま渡す。

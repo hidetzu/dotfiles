@@ -20,7 +20,7 @@
 //
 // Tasks: what a project took on. A row becomes one (or is added to one) in the same transaction that removes it,
 // so a row is never both gone and unrecorded. Every write names the revision it read (--rev); a stale one is refused.
-//   inbox task new <row> --claim TOKEN --repo NAME... [--title T] [--criterion TEXT...]
+//   inbox task new <row> --claim TOKEN [--repo NAME...] [--title T] [--criterion TEXT...]
 //   inbox task attach <row> --claim TOKEN --to TASK      the row is more of an open task's work
 //   inbox task show <task>                 the task, its sources and every criterion with its result
 //   inbox task list [--all]                the project's open tasks (--all: closed ones too)
@@ -168,7 +168,13 @@ db.exec(`
     task_id INTEGER NOT NULL REFERENCES tasks(id),
     row_id INTEGER NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('created', 'attached')),
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    source TEXT,
+    trust TEXT,
+    sender TEXT,
+    url TEXT,
+    links TEXT,
+    body TEXT
   );
   CREATE TABLE IF NOT EXISTS task_refs (task_id INTEGER NOT NULL REFERENCES tasks(id), ref TEXT NOT NULL, PRIMARY KEY (task_id, ref));
   CREATE TABLE IF NOT EXISTS criteria (
@@ -187,7 +193,8 @@ db.exec(`
 
 // A database from before the claim or origin column. Two processes may both see one missing; the loser's ALTER fails with "duplicate column".
 // Rows that were working before the claim column existed have no claim, so they come back only when their lease ends.
-for (const [table, column] of [["items", "claim"], ["items", "origin"], ["criteria", "checked_by"]]) {
+for (const [table, column] of [["items", "claim"], ["items", "origin"], ["criteria", "checked_by"],
+  ...["source", "trust", "sender", "url", "links", "body"].map((c) => ["task_sources", c])]) {
   if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) {
     try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
   }
@@ -372,7 +379,11 @@ const takeRowFor = (r) => {
   if (r.trust === "other") refuse(`row ${r.id} came from someone the project does not list (trust other). Escalate it to the owner`);
 };
 const recordSource = (r, taskId, kind, t) => {
-  db.prepare("INSERT INTO task_sources (key, task_id, row_id, kind, created_at) VALUES (?, ?, ?, ?, ?)").run(r.key, taskId, r.id, kind, t);
+  // Where the work came from stays with the task. A body from outside can be read again where it was posted, so only
+  // the owner's own words (which exist nowhere else) are kept.
+  db.prepare(`INSERT INTO task_sources (key, task_id, row_id, kind, created_at, source, trust, sender, url, links, body)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(r.key, taskId, r.id, kind, t, r.source, r.trust, r.sender, r.url, r.links,
+    r.trust === "owner" ? r.body : null);
   for (const ref of refsOf(r)) db.prepare("INSERT OR IGNORE INTO task_refs (task_id, ref) VALUES (?, ?)").run(taskId, ref);
   if (process.env.INBOX_FAIL === "task") throw new Error("injected failure");
   db.prepare("DELETE FROM items WHERE id = ?").run(r.id);
@@ -387,7 +398,8 @@ const taskCommands = {
   new() {
     const id = idOf();
     const project = targetOf();
-    const repos = flags.repo ?? die("give --repo NAME for each repository the task may touch");
+    // No --repo: the task touches no repository (a question, an investigation, a notice).
+    const repos = flags.repo ?? [];
     const repoNames = projects.find((p) => p.name === project)?.repos.map((r) => r.name) ?? [];
     for (const name of repos) if (!repoNames.includes(name)) die(`${name} is not a repository of ${project}. Known: ${repoNames.join(", ") || "none"}`);
     const texts = (flags.criterion ?? []).map(oneLine);
@@ -430,14 +442,18 @@ const taskCommands = {
     let t;
     try { t = taskOf(idOf(), project); } catch (e) { if (e instanceof Refusal) die(e.message); throw e; }
     const crit = db.prepare("SELECT * FROM criteria WHERE task_id = ? ORDER BY n").all(t.id);
-    const sources = db.prepare("SELECT key, row_id, kind FROM task_sources WHERE task_id = ? ORDER BY created_at, row_id").all(t.id);
+    const sources = db.prepare("SELECT * FROM task_sources WHERE task_id = ? ORDER BY created_at, row_id").all(t.id);
     const refs = db.prepare("SELECT ref FROM task_refs WHERE task_id = ? ORDER BY ref").all(t.id).map((x) => x.ref);
     console.log([
       NOTICE,
       `task: ${t.id}`, `project: ${t.project}`, `rev: ${t.rev}`, `state: ${t.state}`, `title: ${oneLine(t.title)}`,
       `repos: ${JSON.parse(t.repos).join(" ")}`, `refs: ${refs.join(" ")}`, `assignee: ${oneLine(t.assignee)}`,
       `branch: ${oneLine(t.branch)}`, `pr: ${oneLine(t.pr)}`, `next: ${oneLine(t.next_step)}`,
-      ...sources.map((x) => `source: row ${x.row_id} ${x.kind} ${oneLine(x.key)}`),
+      ...sources.flatMap((x) => [
+        `source: row ${x.row_id} ${x.kind} ${oneLine(x.key)} from=${oneLine(x.source)} trust=${oneLine(x.trust)} sender=${oneLine(x.sender)}`
+          + `${x.url ? ` url=${oneLine(x.url)}` : ""}${x.links && x.links !== "[]" ? ` links=${JSON.parse(x.links).map(oneLine).join(" ")}` : ""}`,
+        ...(x.body ? [`  owner said: ${oneLine(x.body)}`] : []),
+      ]),
       ...crit.map((c) => `criterion ${c.n}: ${c.result}${c.evidence ? ` evidence=${oneLine(c.evidence)}` : ""}${c.version ? ` version=${oneLine(c.version)}` : ""}`
         + `${c.checked_at ? ` at=${new Date(c.checked_at).toISOString()}` : ""}${c.checked_by ? ` by=${oneLine(c.checked_by)}` : ""} | ${oneLine(c.text)}`),
       `goal: ${goal(crit)}`,

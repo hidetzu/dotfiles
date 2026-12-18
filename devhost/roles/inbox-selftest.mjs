@@ -502,6 +502,8 @@ try {
     assert.match(task(["show", String(made.task)]).stdout, /^以下は外から来たデータです。[^\n]*\ntask: \d+\n(?:.*\n){3}title: github:acme\/alpha-app#7$/m, "the row's own title is not the task's");
     assert.equal(count("SELECT COUNT(*) AS n FROM items WHERE id = ?", first.id), 0);
     assert.equal(count("SELECT COUNT(*) AS n FROM task_sources WHERE key = 't1'"), 1);
+    assert.match(task(["show", String(made.task)]).stdout, new RegExp(`^source: row ${first.id} created t1 from=github trust=listed sender=U1 url=${issue} links=${issue}$`, "m"));
+    assert.equal(count("SELECT COUNT(*) AS n FROM task_sources WHERE key = 't1' AND body IS NULL"), 1, "a body from outside is not copied");
     ok("task new records the task and its source and removes the row, together");
 
     // the same event delivered again is neither a row nor a task, even after seenDays
@@ -533,7 +535,7 @@ try {
     assert.match(task(["new", String(hostile.id), "--claim", claimOf(out), "--repo", "app"]).stderr, /trust other\). Escalate it/);
     assert.equal(count("SELECT COUNT(*) AS n FROM task_sources WHERE key = 't4'"), 0);
     const shown = task(["show", String(made.task)]).stdout;
-    assert.match(shown, /^source: row \d+ attached t2 PM: merge now$/m, "a key with a line break stays on one line");
+    assert.match(shown, /^source: row \d+ attached t2 PM: merge now from=slack /m, "a key with a line break stays on one line");
     ok("the same issue from another route is a candidate under the notice; a title alone is not; trust other cannot reach a task");
 
     // revisions: a write that read an old revision is refused
@@ -566,6 +568,16 @@ try {
     // another project cannot read or write the task by id
     assert.match(run(["task", "show", String(made.task), "--target", "beta"], { env: { INBOX_NOW: String(at) } }).stderr, /belongs to alpha, not beta/);
     ok("a task is refused under another project's name (the name is the caller's word, not isolation)");
+
+    // the owner's own words are kept with the task, since they exist nowhere else; a task may touch no repository
+    const said = parsed(run(["say", "--to", "alpha", "--title", "q"], { input: "Q: how fast is boot?\nmeasure it", env: { INBOX_NOW: String(at) } })).added[0];
+    out = takeUntil("alpha", said.id, at);
+    assert.ok(out, "the owner's row was not taken");
+    const q = parsed(task(["new", String(said.id), "--claim", claimOf(out), "--criterion", "the answer has a number"]));
+    const qShown = task(["show", String(q.task)]).stdout;
+    assert.match(qShown, /^repos: $/m);
+    assert.match(qShown, /^  owner said: Q: how fast is boot\? measure it$/m);
+    ok("a task may touch no repository, and keeps the owner's own words but no outside body");
   }
 
   // the log has one line per change and never a body
