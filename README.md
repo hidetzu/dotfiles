@@ -172,7 +172,7 @@ For a MacBook running KDE Plasma. `make deploy` with the `desktop` role writes t
 ```text
 common/   always       nvim, fish, starship, git (config, hooks, ignore)
 client/   the client   WezTerm, dev, fwd, wezterm-match; macOS: Brewfile, defaults, VS Code
-devhost/  the devhost  project-path, vserve, WezTerm mux server, Claude Code (+ role launcher in devhost/roles), gh, Go / mise, packages
+devhost/  the devhost  project-path, vserve, WezTerm mux server, Claude Code (+ role launcher and request queue in devhost/roles, see docs/roles-queue.md), gh, Go / mise, packages
 desktop/  local Arch   WezTerm, trackpad settings, zram, power-profiles-daemon
 lib/dotfiles.sh        deploy / check / init / list
 ```

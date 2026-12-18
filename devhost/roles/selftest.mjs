@@ -32,6 +32,8 @@ try {
   assert.equal(started.status, 0, started.stderr);
   assert.match(started.stdout, /repositories: app\)/);
   assert.match(started.stdout, /named 日本語フォルダ-pm/);
+  assert.match(started.stdout, /request queue tool is .*inbox\.mjs/);
+  assert.doesNotMatch(run("start-role.mjs", "reviewer", "--dry-run").stdout, /request queue tool/);
   assert.ok(!existsSync(join(work, ".roles")));
   ok("the list is read and a dry run writes nothing");
 

@@ -15,4 +15,5 @@ devhost/config/wezterm/mux.lua       .config/wezterm-mux/wezterm.lua
 devhost/roles/start-role.mjs         .claude/roles/start-role.mjs
 devhost/roles/checkout.mjs           .claude/roles/checkout.mjs
 devhost/roles/repos.mjs              .claude/roles/repos.mjs
+devhost/roles/inbox.mjs              .claude/roles/inbox.mjs
 devhost/roles/roles.md               .claude/roles/roles.md

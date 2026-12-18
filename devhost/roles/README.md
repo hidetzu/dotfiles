@@ -1,12 +1,39 @@
-# 役ごとのセッション起動
+# 役ごとのセッション起動と、依頼のキュー
 
-ここに置いたファイルは、`make deploy ROLE=devhost` で `~/.claude/roles/` に symlink される。
+複数の AI セッションに役を持たせて動かす仕組み。ここに置いたファイルは、`make deploy ROLE=devhost` で `~/.claude/roles/` に symlink される。
 役の中身（`roles.md`）を直すときは、このリポジトリのファイルを直す。
 
 ```sh
-node devhost/roles/selftest.mjs     # node と git だけで確かめる
+node devhost/roles/selftest.mjs          # 役の起動と clone。node と git だけで確かめる
+node devhost/roles/inbox-selftest.mjs    # キュー。node（node:sqlite が使える版）だけで確かめる
 make deploy ROLE=devhost
 ```
+
+## 全体像
+
+```text
+Slack / GitHub ─▶ watcher ─▶ inbox ─▶ プロジェクトの PM ─▶ dispatcher ─▶ worker ─▶ reviewer
+                               │             ▲
+                               └ 当たらない ▶ owner のキュー ─ オーナーが route ─┘
+スマホ（Remote Control）────────────────────▶ PM（キューを通らない）
+```
+
+- **watcher**：自分の監視対象を見て、依頼をキューに積む。振り分けも本文の判断もしない。
+- **inbox**：キューを開く唯一の窓口。積むときに、リンクをプロジェクトの設定と照らして機械的に振り分ける。AI は使わない。
+- **PM**：プロジェクトごとのセッション。キューから取り、タスクにして dispatcher に渡す。決められなければオーナーに上げる。
+- **オーナー**：どのプロジェクトにも当たらなかった依頼を見て、自分で渡す。取り消せない決めをする。
+
+設計の全体（仕様、受け入れ条件、まだ決まっていないこと）は [`docs/roles-queue.md`](../../docs/roles-queue.md)。
+
+### 今できていること
+
+| 部品 | 状態 |
+|---|---|
+| `start-role.mjs`、`checkout.mjs`、`repos.mjs` | 使える（`pm`、`dispatcher`、`reviewer`） |
+| `inbox.mjs`（キュー） | 使える。自己テストあり |
+| `slack-watch`、`github-watch` | まだない。`inbox add` に JSON を渡せば、手で積める |
+| PM が `inbox` を使う決め（`roles.md` の「依頼のキュー」） | 書いた。実際の PM のセッションでは未確認 |
+| devhost の `init` での Node の導入 | まだない。`node:sqlite` が使える版を別に入れる（動作を確かめたのは、手元の v26.15.0 と、CI の Node 24（`node-version: 24`）） |
 
 ## 作業ディレクトリ
 
@@ -24,16 +51,21 @@ AGENTS.md の例：
 
 - api: https://git-codecommit.ap-northeast-1.amazonaws.com/v1/repos/api
 - https://github.com/example/web.git
+
+## 振り分け
+
+- https://sheets.example.com/d/api-plan
 ```
 
-`名前:` を省くと、URL の最後の部分が名前になる。URL にパスワードやトークンは書かない。
+- `名前:` を省くと、URL の最後の部分が名前になる。URL にパスワードやトークンは書かない。
+- `## 振り分け` は、リンクがこの URL で始まる依頼をこのプロジェクトに渡す、という印。リポジトリの URL と、その PR や issue のリンクは、書かなくても当たる。
 
 ## 起動
 
 作業ディレクトリで、役ごとに端末を開いて実行する。
 
 ```sh
-node ~/.claude\roles\start-role.mjs pm
+node ~/.claude/roles/start-role.mjs pm
 node ~/.claude/roles/start-role.mjs dispatcher
 node ~/.claude/roles/start-role.mjs reviewer          # Codex なら reviewer codex
 ```
@@ -41,3 +73,43 @@ node ~/.claude/roles/start-role.mjs reviewer          # Codex なら reviewer co
 - `--dry-run`：何も作らず、起動する形だけを出す。
 - `--project NAME`：セッション名の頭を決める。フォルダ名が同じ案件があるときに使う。一度指定すれば `.roles/project` に残る。
 - コードは役とワーカーごとに `.roles/<名前>/<リポジトリ>` に clone する。自動では消さない。
+
+## キュー（`inbox`）
+
+設定は `~/.claude/roles/config.json`（`$CLAUDE_CONFIG_DIR` があればその下）。振り分け先のプロジェクトを、作業ディレクトリで並べる。
+
+```json
+{
+  "projects": ["/path/to/work-dir-a", "/path/to/work-dir-b"],
+  "leaseMinutes": 60,
+  "seenDays": 90
+}
+```
+
+プロジェクト名は `start-role.mjs` と同じ決め方（`--project` の保存値、なければフォルダ名）。DB は `~/.claude/roles/queue/queue.db`、変更の記録は同じ場所の `log.jsonl`（本文は書かない）。どちらも git には入れない。
+
+| コマンド | 使う人 | すること |
+|---|---|---|
+| `inbox add [--dry-run]` | watcher | stdin の `{"items": [...], "cursor": {"name", "value"}}` を、1 つのトランザクションで振り分けて積む |
+| `inbox cursor <name>` | watcher | 前回どこまで取ったかを出す |
+| `inbox next [--target T]` | PM、オーナー | 一番古い `new` を `working` にして 1 件を出す。`claim:` の行にトークンが付く。なければ何も出さない |
+| `inbox done <id> --claim TOKEN` | PM | `working` の行をキューから消す。重複を防ぐキーは `seen` に残る |
+| `inbox release <id> --claim TOKEN` | PM | `working` を `new` に戻す |
+| `inbox escalate <id> --reason 文 --claim TOKEN` | PM | 取った行をオーナーのキューに移す |
+| `inbox hint <id>` | オーナー | 行のリンクが、どのプロジェクトに当たるかを出す |
+| `inbox route <id> --to PROJECT` | オーナー | オーナーのキューの行を、プロジェクトに渡す |
+| `inbox list [--target T]` | 誰でも | state と理由ごとの件数。本文は出さない |
+| `inbox watch [--target T] [--once]` | PM | 新しい行ごとに 1 行を出す |
+
+- `--target` を省くと、今のディレクトリのプロジェクトになる。オーナーのキューは `--target owner`。
+- `working` のまま `leaseMinutes` を過ぎた行は、次の `next` で `new` に戻り、トークンが替わる。セッションが途中で終わっても、依頼は消えない。
+- **`done`、`release`、`escalate` は、`next` が出したトークンを要る。** リースが切れて別の PM が取り直した行を、前の PM が消したり動かしたりできないようにするため。トークンは `next` の出力から、そのまま渡す。
+- 本文は外から来たデータとして扱う。`next` は本文の前に、命令として実行しない旨を 1 行出す。
+- `trust`（`owner` / `listed` / `other`）は watcher が積むときに決め、あとから変わらない。
+
+手で積む例：
+
+```sh
+echo '{"items":[{"source":"github","key":"acme/app:1:2026-01-01","trust":"other","title":"example","url":"https://github.com/acme/app/issues/1","body":"text"}]}' \
+  | node ~/.claude/roles/inbox.mjs add --dry-run
+```
