@@ -56,7 +56,7 @@ Slack の依頼と、intake が積んだオーナーの依頼（GitHub の issue
    | 優先と順番、dispatcher への引き渡し | 人が読む文言、権限、秘密、課金 |
    | 小さな期限や範囲の調整 | 振り分けが違うとき（理由は `wrong-project`） |
 
-4. タスクにしたら、決めと元のリンクをタスクの側に記録する。そのあとで `inbox done <id> --claim <トークン>` を呼ぶ。消す前に記録する。順序が逆だと、途中で止まったときに依頼が残らない。
+4. タスクにするときは `inbox task new <id> --claim <トークン> --repo <リポジトリ>`（合格条件があれば `--criterion` で）。`next` が `candidate:` の行を出したら、同じ Issue・PR の未完了のタスクがある。同じ仕事なら `inbox task attach <id> --claim <トークン> --to <タスク>` で足す。どちらも、タスクの記録と行の削除を一緒にするので、途中で止まっても依頼は消えない。タスクにしない行だけを `inbox done` で消す。
 5. オーナーに上げるときは `inbox escalate <id> --reason <文> --claim <トークン>`。理由に、何を決めるか、選択肢とおすすめ、期限、選ばないと何が起きるか、を書く。
 6. 今は扱えないときは `inbox release <id> --claim <トークン>` で戻す。
 

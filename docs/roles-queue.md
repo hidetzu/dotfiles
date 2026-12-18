@@ -139,6 +139,7 @@ inbox release <id> --claim <トークン>       working を new に戻す（手�
 inbox escalate <id> --reason <文> --claim <トークン>   取った行を owner 宛てに移し、new に戻す。理由を残す
 inbox list [--target <名前>]               件数を state、理由別に表示する。本文は出さない
 inbox watch [--target <名前>]              新しい行が来るたびに 1 行（id、trust、タイトル）を出す。無ければ何も出さない
+inbox task new|attach|show|list|set|criterion|check   取った行をタスクにする、タスクに足す、タスクを読む・書く（README の表）
 ```
 
 - `--target` を省くと、今のディレクトリのプロジェクト名（`start-role.mjs` と同じ決め方）になる。`owner` は明示したときだけ。
