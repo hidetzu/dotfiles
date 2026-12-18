@@ -241,7 +241,7 @@ try {
   assert.notEqual(run(["say", "--to", "alpha"], { input: "  \n" }).status, 0, "empty words are refused");
   const sneaky = run(["add"], { input: JSON.stringify({ items: [{ source: "slack", key: "sneak", trust: "other", body: "b", to: "alpha" }] }) });
   assert.notEqual(sneaky.status, 0);
-  assert.match(sneaky.stderr, /only the owner's own words may name a project/);
+  assert.match(sneaky.stderr, /add takes slack and github items only/);
   assert.match(list("--target", "alpha"), /./);
   ok("say queues the owner's words as trusted; a project may be named only for them, and only one that exists");
 
@@ -385,6 +385,55 @@ try {
   assert.equal(again2.added.length, 0);
   assert.equal(again2.skipped, 1, "the old key of a waiting row is still known");
   ok("seen keeps the key of a row that is still in the queue, so the same message is not queued twice");
+
+  // criterion 15: hint for one project, several, and none
+  const hintRows = parsed(add([
+    item("hint-both", { body: "https://github.com/acme/alpha-app/issues/1 https://github.com/acme/beta-app/issues/2" }),
+    item("hint-none", { body: "https://elsewhere.example.invalid/x" }),
+  ])).added;
+  const both = run(["hint", String(hintRows[0].id)]).stdout;
+  assert.match(both, /^alpha: github:acme\/alpha-app$/m);
+  assert.match(both, /^beta: github:acme\/beta-app$/m);
+  assert.match(run(["hint", String(hintRows[1].id)]).stdout, /^no project matches its links$/m);
+  ok("hint names every project a row's links match, or says none does");
+
+  // the owner's words do not need every project readable; links do. Only a named project must be readable
+  const sayAmong = (args, input) => spawnSync(process.execPath, [inboxJs, ...args], { cwd: top, input, encoding: "utf8", env: env({ INBOX_HOME: home2 }) });
+  assert.equal(sayAmong(["say", "--to", "alpha"], "alpha work").status, 0, "alpha is readable, so the words can go there");
+  assert.match(sayAmong(["say", "--to", "no-agents"], "x").stderr, /no-agents \(.*\) cannot be read/);
+  assert.match(sayAmong(["say"], "https://github.com/acme/alpha-app/issues/1").stderr, /cannot be read/, "without --to the links decide, so every project must be readable");
+  ok("say --to needs only the named project readable; routing by links needs all of them");
+
+  // add is for watchers: no owner source, no named project; and the batch is an object
+  for (const batch of [{ items: [item("w1", { source: "owner", trust: "owner" })] }, { items: [item("w2", { to: "alpha" })] }]) {
+    const res = run(["add"], { input: JSON.stringify(batch) });
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /add takes slack and github items only/);
+  }
+  for (const text of ["null", "[]", "7"]) assert.match(run(["add"], { input: text }).stderr, /stdin must be a JSON object/, text);
+  ok("add refuses owner items and a named project, and a batch that is not an object, in one line");
+
+  // answer needs the origin to still be a project; route forgets the origin
+  const home3 = join(top, "roles3");
+  mkdirSync(home3);
+  writeFileSync(join(home3, "config.json"), JSON.stringify({ projects: [alpha, beta] }));
+  const in3 = (args, input, at = T0) => spawnSync(process.execPath, [inboxJs, ...args], { cwd: top, input, encoding: "utf8", env: env({ INBOX_HOME: home3, INBOX_NOW: String(at) }) });
+  in3(["add"], JSON.stringify({ items: [item("gone", { body: "https://github.com/acme/beta-app/issues/500" })] }));
+  const goneClaim = claimOf(in3(["next", "--target", "beta"]).stdout);
+  assert.equal(in3(["escalate", "1", "--reason", "q", "--claim", goneClaim]).status, 0);
+  const ownerTaken = in3(["next", "--target", "owner"]).stdout;
+  const ownerClaim = claimOf(ownerTaken);
+  assert.match(ownerTaken, /\norigin: beta\n/);
+  writeFileSync(join(home3, "config.json"), JSON.stringify({ projects: [alpha] }));
+  const stale = in3(["answer", "1", "--claim", ownerClaim], "yes");
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /beta, where row 1 came from, is no longer a project/);
+  assert.match(in3(["list", "--target", "owner"]).stdout, /owner\tworking\t/, "the owner row is still there");
+  assert.equal(in3(["route", "1", "--to", "alpha"]).status, 0, "the owner can still hand it to a project that exists");
+  const rerouted = in3(["next", "--target", "alpha"]).stdout;
+  assert.match(rerouted, /\ntarget: alpha\n/);
+  assert.doesNotMatch(rerouted, /\norigin:/, "route forgets where the row was escalated from");
+  ok("answer refuses when the project the row came from is gone, and keeps the owner row; route then clears the origin");
 
   // list and watch show no body; a hostile body stays text
   const secret = "SECRET-BODY-MARKER";

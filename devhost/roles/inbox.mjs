@@ -208,6 +208,7 @@ const show = (r) => console.log([
 
 // Queue a batch in one transaction: seen check, routing, insert, seen, cursor. Nothing stays if any step fails.
 const enqueue = (batch, dry) => {
+  if (!batch || typeof batch !== "object" || Array.isArray(batch)) die("stdin must be a JSON object with items");
   const items = batch.items ?? [];
   if (!Array.isArray(items)) die('"items" must be an array');
   // Checked before anything is written: one bad item stops the whole batch, and the watcher's cursor stays where it was.
@@ -229,7 +230,9 @@ const enqueue = (batch, dry) => {
       || !["string", "number"].includes(typeof batch.cursor.value) || batch.cursor.value === "")) {
     die('"cursor" needs a name and a value');
   }
-  const broken = projects.filter((p) => p.error);
+  // Routing by links needs every project readable. A row that names its project (the owner's words) does not route by links,
+  // so it only needs the project it names.
+  const broken = projects.filter((p) => p.error && (items.some((it) => it.to === undefined) || items.some((it) => it.to === p.name)));
   if (broken.length) {
     die(`nothing was queued: ${broken.map((p) => `${p.name} (${p.error})`).join("; ")} cannot be read, so a link could be routed to the wrong project. Fix it and run again`);
   }
@@ -268,6 +271,10 @@ const commands = {
   add() {
     let batch;
     try { batch = JSON.parse(readFileSync(0, "utf8")); } catch (e) { die(`stdin is not JSON: ${e.message}`); }
+    // Only the owner's own words (say) may carry source owner or name a project. A watcher's items may not.
+    if (Array.isArray(batch?.items) && batch.items.some((it) => it?.source === "owner" || it?.to !== undefined)) {
+      die("add takes slack and github items only. The owner's words go in with say");
+    }
     console.log(JSON.stringify(enqueue(batch, Boolean(flags["dry-run"]))));
   },
 
@@ -290,6 +297,7 @@ const commands = {
       if (r.target !== "owner") refuse(`row ${r.id} is not in the owner queue`);
       holds(r);
       if (!r.origin) refuse(`row ${r.id} came from no project, so there is nobody to answer. Use route to hand it to one, or done to drop it`);
+      if (!projects.some((p) => p.name === r.origin)) refuse(`${r.origin}, where row ${r.id} came from, is no longer a project in config.json. Use route to hand the row to one that is`);
       const key = `owner:${randomBytes(8).toString("hex")}`;
       const queued = Number(db.prepare(`INSERT INTO items (target, source, key, trust, sender, title, links, reason, body, created_at)
         VALUES (?, 'owner', ?, 'owner', 'owner', ?, '[]', ?, ?, ?)`).run(r.origin, key, `Re: ${oneLine(r.title)}`.slice(0, 80), `answer-to:${r.id}`, body, t).lastInsertRowid);
@@ -341,7 +349,7 @@ const commands = {
     const id = idOf();
     change(id, (r) => {
       if (r.target !== "owner") refuse(`row ${r.id} is not in the owner queue (it is in ${r.target})`);
-      db.prepare("UPDATE items SET target = ?, state = 'new', claimed_by = NULL, claimed_at = NULL, claim = NULL, reason = 'routed-by-owner' WHERE id = ?").run(to, r.id);
+      db.prepare("UPDATE items SET target = ?, state = 'new', claimed_by = NULL, claimed_at = NULL, claim = NULL, origin = NULL, reason = 'routed-by-owner' WHERE id = ?").run(to, r.id);
     });
     log("route", { id, from: "owner", to });
   },

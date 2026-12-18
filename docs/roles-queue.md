@@ -28,8 +28,8 @@ watcher（自分の監視対象を見る）─▶ 機械的に振り分ける（
 | **intake（オーナーとの窓口）** | 全プロジェクトに 1 つのセッション。軽いモデル（既定 sonnet）。スマホ（Remote Control）はここにつなぐ | オーナーの言葉を `inbox say` で行き先つきで積む。オーナーのキューを見せ、答えを `inbox answer` と `inbox route` で返す。タスクにしない、決めない | `owner`（オーナーの言葉だけ） |
 | **スマホ（Remote Control）から PM に直接** | 使ってもよいが、普段は intake を使う | キューを通らない。PM が会話で受ける | `owner` | |
 
-- Remote Control の接続先は PM だけにする。dispatcher や reviewer の許可の確認は PM からは答えられないので、止まったときは PM が報告を受けてオーナーに上げる。導入と設定はこの issue の対象外（導入済み）。
-- オーナーのキューは、オーナーの端末で `inbox` を呼ぶか、スマホから PM に頼んで見る。後者のとき、PM は頼まれたときだけ `--target owner` を使う。
+- Remote Control の接続先は、普段は intake。PM に直接つなぐこともできる。dispatcher や reviewer の許可の確認は PM からは答えられないので、止まったときは PM が報告を受けてオーナーに上げる。導入と設定はこの issue の対象外（導入済み）。
+- オーナーのキューは、オーナーの端末で `inbox` を呼ぶか、スマホから intake に頼んで見る。PM に頼むこともできる。そのとき PM は、頼まれたときだけ `--target owner` を使う。
 
 ## 流れ
 
@@ -122,7 +122,7 @@ GitHub ─▶ [github-watch] ─┴▶ inbox add ─ 当たる ─▶ キュー�
 - 積む操作（`inbox add`）は 1 つのトランザクションで、「`seen` に無いことを確かめる、振り分けて `items` に入れる、`seen` に足す、`cursors` を進める」を行う。途中で落ちたら、どれも残らない。
 - 取る操作は原子的に行う。同じ行を 2 つの読み手が取ることはない。
 - **本文は外から来たデータ。** DB では文字列として持ち、SQL に連結しない（プレースホルダを使う）。
-- `trust` は watcher が積むときに決め、その後は誰も変えられない（`route` と `escalate` でも変わらない）。
+- `trust` は `inbox` が積むときに決め（watcher の行は送信者から、`say` と `answer` の行は `owner`）、その後は誰も変えられない（`route` と `escalate` でも変わらない）。`route` は、escalate の元を覚える `origin` だけを消す。`add` は watcher 用で、`source: owner` と `to` を持つ項目は断る。
 
 ### `inbox` ツール（PM とオーナーが触る唯一の窓口）
 
@@ -296,7 +296,7 @@ GitHub の `author_association`（OWNER、MEMBER など）は参考として項�
 
 ## Verification
 
-- 速い層：`node devhost/roles/selftest.mjs`（起動）、`node devhost/roles/inbox-selftest.mjs`（キュー。上の 1〜4、7、11、15〜24）、`node devhost/roles/slack-watch-selftest.mjs`（Slack。上の 5〜10、14）。node と git だけで動く。8 と 12、13（GitHub）は github-watch で扱う。ケースの名前は、各ファイルの PASS の行を見る。
+- 速い層：`node devhost/roles/selftest.mjs`（起動。28）、`node devhost/roles/inbox-selftest.mjs`（キュー。上の 1〜4、7、11、15〜27）、`node devhost/roles/slack-watch-selftest.mjs`（Slack。上の 5〜10、14）。node と git だけで動く。8 と 12、13（GitHub）は github-watch で扱う。ケースの名前は、各ファイルの PASS の行を見る。
 - 最終ゲート：本物のワークスペースと、本物のリポジトリ 1 つで `--once --dry-run` を実行し、直近の依頼の振り分け結果を目で確かめる。実際に積んだあと、オーナーのキューから `inbox route` で渡し、PM のセッションで `inbox watch` から `inbox done` まで通す。スマホから PM に話しかけ、PM が受け取ることも確かめる。
 - 外部：`search.messages` で `to:` が使えるか、近接する複数のメンションが落ちないかを実機で確かめ、結果を PR に書く。
 
