@@ -26,7 +26,6 @@
       "Bash(git push * --delete *)",
       "Bash(git push -d *)",
       "Bash(git push * -d *)",
-      "Bash(git push * :*)",
       "Bash(gh pr merge --admin*)",
       "Bash(gh pr merge * --admin*)",
       "Bash(gh api *merge*)",
@@ -48,9 +47,6 @@
       "Edit(~/.claude/commands/**)",
       "Edit(~/.claude/agents/**)",
       "Edit(~/.claude/hooks/**)",
-      "Edit(./.claude/**)",
-      "Edit(./AGENTS.md)",
-      "Edit(./CLAUDE.md)",
       "Bash(gh pr merge*)"
     ]
   }

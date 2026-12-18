@@ -123,8 +123,8 @@ try {
     intake: ["Bash(git push*)", "Bash(git commit*)", "Bash(gh pr merge*)", "Edit(//**)"] };
   const denyOf = (role) => JSON.parse(readFileSync(script(`settings/${role}.settings.json`), "utf8")).permissions;
   const shared = denyOf("pm").deny;
-  for (const rule of ["Bash(git push * --force*)", "Bash(git push * main)", "Bash(git push * :*)", "Bash(git -C * push*)",
-    "Bash(gh pr merge --admin*)", "Bash(gh api *merge*)", "Edit(~/dotfiles/**)", "Edit(./AGENTS.md)"]) {
+  for (const rule of ["Bash(git push * --force*)", "Bash(git push * main)", "Bash(git -C * push*)",
+    "Bash(gh pr merge --admin*)", "Bash(gh api *merge*)", "Edit(~/dotfiles/**)"]) {
     assert.ok(shared.includes(rule), `pm lacks ${rule}`);
   }
   for (const [role, extra] of Object.entries(own)) {
@@ -135,6 +135,10 @@ try {
     assert.equal(new Set(permissions.deny).size, permissions.deny.length, `${role} repeats a rule`);
     // Claude Code matches no file rule written as Write(path), and warns at start; Edit(path) covers every file-writing tool.
     assert.ok(!permissions.deny.some((r) => r.startsWith("Write(")), `${role} has a Write(path) rule, which is never matched`);
+    // Measured with Claude Code 2.1.353: Bash(git push * :*) did not stop "git push origin :feat/del", and
+    // Edit(./AGENTS.md) also stopped sub/AGENTS.md, which would keep workers from editing a clone's own file.
+    assert.ok(!permissions.deny.some((r) => r.endsWith(":*)")), `${role} has a rule ending in :*, which did not match`);
+    assert.ok(!permissions.deny.some((r) => /^Edit\((\.\/|[^~/])/.test(r)), `${role} has a relative path rule, which matches at every depth`);
     const target = role === "intake" ? join(home, "intake.settings.json") : join(settings, `${role}.settings.json`);
     writeFileSync(target, readFileSync(script(`settings/${role}.settings.json`)));
     const dry = run("start-role.mjs", role, "--dry-run");

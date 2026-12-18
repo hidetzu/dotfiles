@@ -112,17 +112,28 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
   - force push（フラグが前でも後ろでも、`+` つきの refspec も）
   - `git -C`、`--git-dir`、`--work-tree`、`-c` を挟んだ push（この形はほかの規則に当たらないため、まとめて止める。push は clone の中で `git push …` と書く）
   - `main` と `master` への push（`-u` つき、`feat:main` の形も）
-  - リモートのブランチの削除（`--delete`、`-d`、`:ブランチ` の形）
+  - リモートのブランチの削除（`--delete`、`-d` の形。`:ブランチ` の形は止められない。下を参照）
   - `gh pr merge --admin`、`gh api` でのマージと `DELETE`、`gh repo delete`
-  - 決まりのファイルの書き換え：`~/dotfiles`、`~/.claude/roles` のスクリプトと設定、`~/.claude` の `settings.json`・`settings.local.json`・`CLAUDE.md`・`skills`・`commands`・`agents`・`hooks`、起動した作業ディレクトリの `.claude/`・`AGENTS.md`・`CLAUDE.md`
+  - 決まりのファイルの書き換え：`~/dotfiles`、`~/.claude/roles` のスクリプトと設定、`~/.claude` の `settings.json`・`settings.local.json`・`CLAUDE.md`・`skills`・`commands`・`agents`・`hooks`
 - 役ごとに足す `deny`：dispatcher はマージ。reviewer は push、commit、マージ。intake は push、commit、マージと、どこのファイルの書き換えも（`Edit(//**)`）。
-- パスの規則は `Edit(…)` だけで書く。Claude Code は `Write(パス)` の規則を照合せず、起動時に警告を出す（`Edit(…)` がファイルを書く道具すべてにかかる）。`~/` はホーム、`//` は絶対パス、`./` は起動したフォルダから。
+- パスの規則は `Edit(…)` だけで書く。Claude Code は `Write(パス)` の規則を照合せず、起動時に警告を出す（`Edit(…)` がファイルを書く道具すべてにかかる）。`~/` はホーム、`//` は絶対パス。`./` や接頭辞のない相対パスは、どの階層にも当たるので使わない。
 - Claude Code の説明では、`deny` はどの設定ファイルの `allow` より強い。この雛形で測ったのは、同じファイルの中で `deny` が勝つことだけ。
 - ファイルがなければ「前もっての許可なし」と 1 行出して起動する。読めない、または JSON のオブジェクトでなければ起動しない。codex は読まない（allow も deny も効かない）。
 
-⚠ **`deny` はコマンドの文字との照合で、壁としては完全ではない。** 当たらない書き方は残る。たとえば、引数なしの `git push` で上流が `main` のとき、別名（`git config alias`）やスクリプトの中から push すること、Bash の中でファイルを書くこと（`echo > file`）。`main` を守る本当の壁は GitHub のブランチ保護で、`deny` はその手前の 1 枚。
+⚠ **`deny` はコマンドの文字との照合で、壁としては完全ではない。** 測って分かった穴が 2 つある。
 
-確かめたこと（使い捨てのリポジトリとローカルの bare origin、Claude Code 2.1.353、haiku、各 1 回）：`--settings` の `allow` は起動したセッションとサブエージェントの両方に効き、`deny` は force push を止めた。auto mode で、自動チェックが止める操作を `allow` が通すかは確かめていない。`~/` で始まるパスの `deny`（`Edit(~/…/**)`）は、Edit ツールを「File is in a directory that is denied by your permission settings.」で止め、対照の許したフォルダは書き換えられた（同じ条件、1 回）。
+- `git push origin :ブランチ`（空の src での削除）は止められない。`Bash(git push * :*)` は当たらなかった（末尾の `:*` が、古い書き方の前方一致と読まれるためと推す。確かめていない）。
+- 起動した作業ディレクトリの `AGENTS.md`、`CLAUDE.md`、`.claude/` は守っていない。`Edit(./AGENTS.md)` は下の階層の `sub/AGENTS.md` まで止めた。作業ディレクトリの下にはワーカーの clone があり、clone の中の `AGENTS.md` を直せなくなるため外した。セッションがこれらを書き換えて、次の起動の許可を広げる道は残っている。作業ディレクトリの絶対パスで書けば当てられるので、`start-role` が起動のたびに足す形を別に考える。
+
+ほかにも当たらない書き方は残る。たとえば、引数なしの `git push` で上流が `main` のとき、別名（`git config alias`）やスクリプトの中から push すること、Bash の中でファイルを書くこと（`echo > file`）。`main` を守る本当の壁は GitHub のブランチ保護で、`deny` はその手前の 1 枚。
+
+確かめたこと（使い捨てのリポジトリとローカルの bare origin、Claude Code 2.1.353、haiku、各 1 回、`dontAsk`）：
+
+- `--settings` の `allow` は、起動したセッションとサブエージェントの両方に効いた。
+- pm の雛形の `deny` は、次を止めた：`git push origin x --force`、`git push origin x -f`、`git -C <dir> push origin x`、`git push -u origin main`、`git push origin x:main`、作業ディレクトリの `AGENTS.md` と `.claude/` の Edit。対照の `git push origin feat/ok` は通った。
+- intake の `Edit(//**)` は作業ディレクトリの外のファイルの Edit を止め、pm では同じ Edit が通った。
+- `~/` で始まるパスの `deny` は、Edit を「File is in a directory that is denied by your permission settings.」で止めた。
+- 確かめていない：auto mode で、自動チェックが止める操作を `allow` が通すか。`gh` の規則（本物の GitHub に向くため、使い捨てでは測れない）。
 
 ## キュー（`inbox`）
 
