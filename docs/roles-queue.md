@@ -45,7 +45,7 @@ GitHub ─▶ [github-watch] ─┴▶ inbox add ─ 当たる ─▶ キュー�
 
 - 今は Claude Code のセッション内の定期実行（`/loop`、CronCreate）で Slack コネクタを検索している。セッションを閉じると止まる、作業中は動かない、実行のたびにトークンを使う。
 - `user-roles` は dotfiles の `devhost/roles/` に移した（`make deploy` で `~/.claude/roles/` に symlink される）。案件ごとの作業ディレクトリ（AGENTS.md にリポジトリ一覧）と常駐する `<案件>-pm` セッションがすでにある。
-- 同じ型の先行例が my-os の `maintest` の役にある。待つ間は `/loop` で `--due` を見て、「まだ」なら何もしない。判断はスクリプトにあり、セッションは結果を読むだけ。
+- 同じ型の先行例がほかの開発にある：待つ間は `/loop` で期限を見て、「まだ」なら何もしない。判断はスクリプトにあり、セッションは結果を読むだけ。
 
 ## Scope
 
@@ -126,7 +126,7 @@ GitHub ─▶ [github-watch] ─┴▶ inbox add ─ 当たる ─▶ キュー�
 ### `inbox` ツール（PM とオーナーが触る唯一の窓口）
 
 ```text
-inbox add --source <slack|github> ...      watcher が使う。振り分けて積み、cursors を進める
+inbox add [--dry-run]                      watcher が使う。stdin の JSON（{items, cursor}）を、振り分けて積み、cursors を進める。1 つのトランザクション
 inbox next [--target <プロジェクト|owner>]  一番古い new を working にして 1 件を表示する（claim のトークンつき）。無ければ何も出さず成功で終わる
 inbox hint <id>                            行のリンクが、どのプロジェクトのキーに当たるかを出す（オーナーが選ぶ手がかり）
 inbox route <id> --to <プロジェクト>         owner 宛ての行を、そのプロジェクトの new にする。プロジェクトは config の projects にあるものだけ
@@ -214,6 +214,16 @@ GitHub の `author_association`（OWNER、MEMBER など）は参考として項�
 - オーナーの答えは PM が受け取り、タスクの側に記録する。
 - dispatcher から先の動きは既存の `roles.md` のとおり（`MERGE_AUTHORITY=owner` なら、オーナーが見るのはマージだけ）。push の許可の決まり（`git.md`）は動かさない。
 
+## 守っていること（読んだ人が驚かないために）
+
+- **キューに残っている行のキーは、`seenDays` を過ぎても `seen` から消えない。** 消えるのは、行が `done` で消えたあとの古いキーだけ。
+- **読めないプロジェクトが 1 つでもあると、`add` はバッチ全体を断る。** 読めないままだと、2 つに当たるリンクが 1 つにしか当たらず、`ambiguous` のはずが 1 つの PM に直接行くため。取得位置は進まないので、直したあとの次の周に取り直される。`next` などの読み書きは使える。
+- **CodeCommit のリポジトリ名として数えるのは、AWS の決まったホストの URL だけ。** キーはリポジトリ名だけで、リージョンとアカウントは含まない。別のリージョンの同名リポジトリは区別できない。
+- **`## 振り分け` の URL は、同じ URL か、その下のパスに当たる。** `https://example.com` は `https://example.com.evil/` に当たらない。
+- **`watch` は、`new` に戻った行をもう一度出す**（`release`、または `leaseMinutes` が切れたとき。期限切れは `watch` も戻す）。ただし、`watch` がその行を作業中として一度も見ないうちに戻った（1 周の間に取って戻した）ときは、出ない。
+- **`add` は、型のおかしい項目（`sender` などが文字列でない、`links` が配列でない、`cursor` に名前か値が無い）を 1 つでも見つけたら、バッチ全体を断る。** 書き込みの前に調べる。watcher は取得位置が進まないので、同じ範囲を取り直して、同じ理由で止まり続ける。
+- **古い DB（`claim` 列が無い）は、開いた時に列を足す。** その時に `working` だった行は、トークンが無いので、`leaseMinutes` が切れるまで `done` できない。
+
 ## 結果の区別
 
 | 結果 | 起きるか | どう扱うか |
@@ -264,7 +274,7 @@ GitHub の `author_association`（OWNER、MEMBER など）は参考として項�
 
 ## Verification
 
-- 速い層：`node devhost/roles/selftest.mjs`（上の 1〜24。node と git だけで動く）。
+- 速い層：`node devhost/roles/selftest.mjs`（起動）、`node devhost/roles/inbox-selftest.mjs`（キュー。上の 1〜4、7、11、15〜24）、`node devhost/roles/slack-watch-selftest.mjs`（Slack。上の 5〜10、14）。node と git だけで動く。8 と 12、13（GitHub）は github-watch で扱う。ケースの名前は、各ファイルの PASS の行を見る。
 - 最終ゲート：本物のワークスペースと、本物のリポジトリ 1 つで `--once --dry-run` を実行し、直近の依頼の振り分け結果を目で確かめる。実際に積んだあと、オーナーのキューから `inbox route` で渡し、PM のセッションで `inbox watch` から `inbox done` まで通す。スマホから PM に話しかけ、PM が受け取ることも確かめる。
 - 外部：`search.messages` で `to:` が使えるか、近接する複数のメンションが落ちないかを実機で確かめ、結果を PR に書く。
 
