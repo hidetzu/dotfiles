@@ -33,7 +33,7 @@ Slack ─▶ watcher ─ add ─┐
 |---|---|
 | `start-role.mjs`、`checkout.mjs`、`repos.mjs` | 使える（`pm`、`dispatcher`、`reviewer`） |
 | `inbox.mjs`（キュー） | 使える。自己テストあり |
-| 役ごとの設定（`--settings` と雛形） | 使える。雛形の `allow` は空で、`deny` だけ。パスの `deny` は実機では未確認 |
+| 役ごとの設定（`--settings` と雛形） | 使える。雛形の `allow` は空で、`deny` だけ |
 | `intake`（オーナーとの窓口。スマホはここにつなぐ） | 起動と `roles.md` の手順を書いた。実際のセッションと `--model sonnet`、`--remote-control` は未確認 |
 | `slack-watch.mjs` | 使える。自己テストは手元の代わりの Slack で行い、本物の Slack では未確認 |
 | GitHub の依頼 | watcher は作らない。オーナーが issue や PR の URL を添えて intake に伝える（`docs/roles-queue.md` の「GitHub の依頼」）。`inbox add` に JSON を渡して手で積むこともできる |
@@ -108,14 +108,14 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 ```
 
 - 雛形の `allow` は空。roles.md のとおり、push とマージは毎回聞く。前もって許可するものは、オーナーが `allow` に足す。
-- `deny` は全役に共通で、force push、`main` と `master` への push、リモートのブランチの削除、`gh pr merge --admin`、`gh repo delete`、決まりのファイル（`~/dotfiles`、`~/.claude/roles` のスクリプトと設定、`~/.claude/settings.json`、`~/.claude/CLAUDE.md`）を Edit と Write で変えること。
-- 役ごとに足す `deny`：dispatcher はマージ。reviewer は push、commit、マージ。intake は push、commit、マージと、すべての Edit と Write。
+- `deny` は全役に共通で、force push、`main` と `master` への push、リモートのブランチの削除、`gh pr merge --admin`、`gh repo delete`、決まりのファイル（`~/dotfiles`、`~/.claude/roles` のスクリプトと設定、`~/.claude/settings.json`、`~/.claude/CLAUDE.md`）をファイルの道具で変えること。パスの規則は `Edit(…)` だけで書く。Claude Code は `Write(パス)` の規則を照合せず、起動時に警告を出す（`Edit(…)` がファイルを書く道具すべてにかかる）。
+- 役ごとに足す `deny`：dispatcher はマージ。reviewer は push、commit、マージ。intake は push、commit、マージと、すべてのファイルの書き換え（`Edit(**)`）。
 - `deny` は `allow` より強い。どの設定ファイルに書いた `allow` でも、`deny` に当たれば通らない。
 - ファイルがなければ「前もっての許可なし」と 1 行出して起動する。読めない、または JSON のオブジェクトでなければ起動しない。codex は読まない（allow も deny も効かない）。
 
 ⚠ **`deny` はコマンドの形との照合で、壁としては完全ではない。** たとえば `git push` を引数なしで流して上流が `main` のとき、`git push origin HEAD:refs/heads/main` のような書き方、Bash の中でファイルを書くこと（`echo > file`）は、上の `deny` に当たらない。`main` を守る本当の壁は GitHub のブランチ保護で、`deny` はその手前の 1 枚。
 
-確かめたこと（使い捨てのリポジトリとローカルの bare origin、Claude Code 2.1.353、haiku、各 1 回）：`--settings` の `allow` は起動したセッションとサブエージェントの両方に効き、`deny` は force push を止めた。auto mode で、自動チェックが止める操作を `allow` が通すかは確かめていない。`Edit(~/dotfiles/**)` のようなパスの `deny` が効くかも、まだ実機では確かめていない。
+確かめたこと（使い捨てのリポジトリとローカルの bare origin、Claude Code 2.1.353、haiku、各 1 回）：`--settings` の `allow` は起動したセッションとサブエージェントの両方に効き、`deny` は force push を止めた。auto mode で、自動チェックが止める操作を `allow` が通すかは確かめていない。`~/` で始まるパスの `deny`（`Edit(~/…/**)`）は、Edit ツールを「File is in a directory that is denied by your permission settings.」で止め、対照の許したフォルダは書き換えられた（同じ条件、1 回）。
 
 ## キュー（`inbox`）
 
