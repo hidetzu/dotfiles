@@ -80,12 +80,16 @@ try {
     // There but unreadable is not absent: it stops the start instead of starting without the deny rules.
     const pmFile = join(settings, "pm.settings.json");
     writeFileSync(pmFile, "{}");
-    chmodSync(pmFile, 0o000);
-    assert.match(run("start-role.mjs", "pm", "--dry-run").stderr, /cannot read .*pm\.settings\.json \(EACCES\)/);
-    chmodSync(pmFile, 0o644);
-    chmodSync(settings, 0o000);
-    assert.match(run("start-role.mjs", "pm", "--dry-run").stderr, /cannot look at .*pm\.settings\.json \(EACCES\)/);
-    chmodSync(settings, 0o755);
+    // Put the modes back even when an assertion fails, or the cleanup below cannot remove the folder
+    // and its EACCES hides the assertion's own message.
+    try {
+      chmodSync(pmFile, 0o000);
+      assert.match(run("start-role.mjs", "pm", "--dry-run").stderr, /cannot read .*pm\.settings\.json \(EACCES\)/);
+    } finally { chmodSync(pmFile, 0o644); }
+    try {
+      chmodSync(settings, 0o000);
+      assert.match(run("start-role.mjs", "pm", "--dry-run").stderr, /cannot look at .*pm\.settings\.json \(EACCES\)/);
+    } finally { chmodSync(settings, 0o755); }
     rmSync(pmFile);
     symlinkSync(join(settings, "nowhere.json"), pmFile);
     assert.match(run("start-role.mjs", "pm", "--dry-run").stderr, /cannot read .*pm\.settings\.json \(ENOENT\)/);
