@@ -179,6 +179,7 @@ db.exec(`
     evidence TEXT,
     version TEXT,
     checked_at INTEGER,
+    checked_by TEXT,
     PRIMARY KEY (task_id, n)
   );
   CREATE TABLE IF NOT EXISTS cursors (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
@@ -186,9 +187,9 @@ db.exec(`
 
 // A database from before the claim or origin column. Two processes may both see one missing; the loser's ALTER fails with "duplicate column".
 // Rows that were working before the claim column existed have no claim, so they come back only when their lease ends.
-for (const column of ["claim", "origin"]) {
-  if (!db.prepare("PRAGMA table_info(items)").all().some((c) => c.name === column)) {
-    try { db.exec(`ALTER TABLE items ADD COLUMN ${column} TEXT`); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
+for (const [table, column] of [["items", "claim"], ["items", "origin"], ["criteria", "checked_by"]]) {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) {
+    try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
   }
 }
 
@@ -363,9 +364,12 @@ const changeTask = (id, project, work) => {
   }
 };
 // A row that becomes task work: taken by this caller, and in a project's queue (the owner queue routes first).
+// A row from someone the project does not list (trust other) goes to the owner, never straight into a task:
+// its links would otherwise become a task's references and decide which later rows count as the same work.
 const takeRowFor = (r) => {
   holds(r);
   if (r.target === "owner") refuse(`row ${r.id} is in the owner queue. Route it to a project first`);
+  if (r.trust === "other") refuse(`row ${r.id} came from someone the project does not list (trust other). Escalate it to the owner`);
 };
 const recordSource = (r, taskId, kind, t) => {
   db.prepare("INSERT INTO task_sources (key, task_id, row_id, kind, created_at) VALUES (?, ?, ?, ?, ?)").run(r.key, taskId, r.id, kind, t);
@@ -393,7 +397,8 @@ const taskCommands = {
       takeRowFor(r);
       if (r.target !== project) refuse(`row ${r.id} is in ${r.target}, not ${project}`);
       const task = Number(db.prepare(`INSERT INTO tasks (project, title, repos, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`)
-        .run(project, oneLine(flags.title ?? r.title ?? `row ${r.id}`).slice(0, 120), JSON.stringify([...new Set(repos)]), t, t).lastInsertRowid);
+        // The row's own title came from outside; the task's title is the PM's words, or the reference.
+        .run(project, oneLine(flags.title ?? refsOf(r)[0] ?? `row ${r.id}`).slice(0, 120), JSON.stringify([...new Set(repos)]), t, t).lastInsertRowid);
       texts.forEach((text, i) => db.prepare("INSERT INTO criteria (task_id, n, text) VALUES (?, ?, ?)").run(task, i + 1, text));
       recordSource(r, task, "created", t);
       return { task, row: r.id };
@@ -428,12 +433,13 @@ const taskCommands = {
     const sources = db.prepare("SELECT key, row_id, kind FROM task_sources WHERE task_id = ? ORDER BY created_at, row_id").all(t.id);
     const refs = db.prepare("SELECT ref FROM task_refs WHERE task_id = ? ORDER BY ref").all(t.id).map((x) => x.ref);
     console.log([
+      NOTICE,
       `task: ${t.id}`, `project: ${t.project}`, `rev: ${t.rev}`, `state: ${t.state}`, `title: ${oneLine(t.title)}`,
       `repos: ${JSON.parse(t.repos).join(" ")}`, `refs: ${refs.join(" ")}`, `assignee: ${oneLine(t.assignee)}`,
       `branch: ${oneLine(t.branch)}`, `pr: ${oneLine(t.pr)}`, `next: ${oneLine(t.next_step)}`,
-      ...sources.map((x) => `source: row ${x.row_id} ${x.kind} ${x.key}`),
+      ...sources.map((x) => `source: row ${x.row_id} ${x.kind} ${oneLine(x.key)}`),
       ...crit.map((c) => `criterion ${c.n}: ${c.result}${c.evidence ? ` evidence=${oneLine(c.evidence)}` : ""}${c.version ? ` version=${oneLine(c.version)}` : ""}`
-        + `${c.checked_at ? ` at=${new Date(c.checked_at).toISOString()}` : ""} | ${oneLine(c.text)}`),
+        + `${c.checked_at ? ` at=${new Date(c.checked_at).toISOString()}` : ""}${c.checked_by ? ` by=${oneLine(c.checked_by)}` : ""} | ${oneLine(c.text)}`),
       `goal: ${goal(crit)}`,
     ].join("\n"));
   },
@@ -493,11 +499,11 @@ const taskCommands = {
     const out = changeTask(id, project, (t) => {
       if (CLOSED.includes(t.state)) refuse(`task ${id} is ${t.state}. A closed task does not change`);
       const c = db.prepare("SELECT n FROM criteria WHERE task_id = ? AND n = ?").get(id, n) ?? refuse(`task ${id} has no criterion ${n}`);
-      db.prepare("UPDATE criteria SET result = ?, evidence = ?, version = ?, checked_at = ? WHERE task_id = ? AND n = ?")
-        .run(result, flags.evidence ?? null, flags.version ?? null, now(), id, c.n);
+      db.prepare("UPDATE criteria SET result = ?, evidence = ?, version = ?, checked_at = ?, checked_by = ? WHERE task_id = ? AND n = ?")
+        .run(result, flags.evidence ?? null, flags.version ?? null, now(), process.env.INBOX_WHO ?? "unknown", id, c.n);
       return { task: id, criterion: n, result };
     });
-    log("task-check", { task: id, project, criterion: n, result });
+    log("task-check", { task: id, project, criterion: n, result, by: process.env.INBOX_WHO ?? "unknown" });
     console.log(JSON.stringify(out));
   },
 };
@@ -574,8 +580,10 @@ const commands = {
     if (!taken) return;
     log("next", { id: taken.id, target });
     show(taken);
-    // Printed after the body, outside the notice: these lines are ours, not the sender's.
-    for (const c of candidates(taken)) console.log(`candidate: task ${c.id} (${c.refs.join(" ")}) ${oneLine(c.title)}`);
+    // Printed after the body. A task's title and refs may have come from someone else's row, so they get the notice too.
+    const found = candidates(taken);
+    if (found.length) console.log(`--- 同じ Issue・PR の未完了のタスク（${NOTICE}）`);
+    for (const c of found) console.log(`candidate: task ${c.id} (${c.refs.join(" ")}) ${oneLine(c.title)}`);
   },
 
   hint() {
