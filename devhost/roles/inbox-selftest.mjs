@@ -130,6 +130,22 @@ try {
   assert.match(run(["done", String(w)]).stderr, /not working/);
   ok("done refuses a row that is not working or does not exist; release puts it back");
 
+  // two callers on one row: the check and the write are one step, so exactly one of them wins
+  const pair = async (...calls) => (await Promise.all(calls.map((args) => runAsync(args)))).map((c) => c.status).sort();
+  parsed(add([item("race-done", { body: "https://github.com/acme/beta-app/issues/70" })]));
+  let raced = 0;
+  for (let i = 0; i < 30 && !raced; i++) {
+    const out = run(["next", "--target", "beta"], { env: { INBOX_NOW: String(T0 + 900 * MIN) } }).stdout;
+    if (out.includes("race-done") || /issues\/70/.test(out)) raced = idOf(out);
+    if (!out) break;
+  }
+  assert.ok(raced > 0, "the row to race on was not taken");
+  assert.deepEqual(await pair(["done", String(raced)], ["done", String(raced)]), [0, 1]);
+  const ownerRow = parsed(add([item("race-route", { body: "no link" })])).added[0].id;
+  assert.deepEqual(await pair(["route", String(ownerRow), "--to", "alpha"], ["route", String(ownerRow), "--to", "beta"]), [0, 1]);
+  assert.deepEqual(await pair(["escalate", String(ownerRow), "--reason", "a"], ["escalate", String(ownerRow), "--reason", "b"]), [0, 1]);
+  ok("done, route and escalate on the same row at the same time: one succeeds and the other is refused");
+
   // lease
   parsed(add([item("lease", { body: "x" })]));
   const t1 = { env: { INBOX_NOW: String(T0 + 10 * MIN) } };

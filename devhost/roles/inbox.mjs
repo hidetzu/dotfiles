@@ -138,6 +138,17 @@ const idOf = () => {
   if (!Number.isInteger(id) || id < 1) die("give the row id");
   return id;
 };
+// A change reads the row, checks it and writes it inside one transaction, so two callers cannot both pass the check.
+class Refusal extends Error {}
+const refuse = (why) => { throw new Refusal(why); };
+const change = (id, work) => {
+  try {
+    return tx(() => work(db.prepare("SELECT * FROM items WHERE id = ?").get(id) ?? refuse(`no row ${id}`)));
+  } catch (e) {
+    if (e instanceof Refusal) die(e.message);
+    throw e;
+  }
+};
 const row = (id) => db.prepare("SELECT * FROM items WHERE id = ?").get(id) ?? die(`no row ${id}`);
 
 const show = (r) => console.log([
@@ -223,32 +234,43 @@ const commands = {
   route() {
     const to = flags.to ?? die("give --to PROJECT");
     if (to === "owner" || !projects.some((p) => p.name === to)) die(`${to} is not a project in config.json`);
-    const r = row(idOf());
-    if (r.target !== "owner") die(`row ${r.id} is not in the owner queue (it is in ${r.target})`);
-    db.prepare("UPDATE items SET target = ?, state = 'new', claimed_by = NULL, claimed_at = NULL, reason = 'routed-by-owner' WHERE id = ?").run(to, r.id);
-    log("route", { id: r.id, from: "owner", to });
+    const id = idOf();
+    change(id, (r) => {
+      if (r.target !== "owner") refuse(`row ${r.id} is not in the owner queue (it is in ${r.target})`);
+      db.prepare("UPDATE items SET target = ?, state = 'new', claimed_by = NULL, claimed_at = NULL, reason = 'routed-by-owner' WHERE id = ?").run(to, r.id);
+    });
+    log("route", { id, from: "owner", to });
   },
 
   done() {
-    const r = row(idOf());
-    if (r.state !== "working") die(`row ${r.id} is ${r.state}, not working. Take it with next first`);
-    db.prepare("DELETE FROM items WHERE id = ?").run(r.id);
-    log("done", { id: r.id, target: r.target });
+    const id = idOf();
+    const target = change(id, (r) => {
+      if (r.state !== "working") refuse(`row ${r.id} is ${r.state}, not working. Take it with next first`);
+      db.prepare("DELETE FROM items WHERE id = ?").run(r.id);
+      return r.target;
+    });
+    log("done", { id, target });
   },
 
   release() {
-    const r = row(idOf());
-    if (r.state !== "working") die(`row ${r.id} is ${r.state}, not working`);
-    db.prepare("UPDATE items SET state = 'new', claimed_by = NULL, claimed_at = NULL WHERE id = ?").run(r.id);
-    log("release", { id: r.id, target: r.target });
+    const id = idOf();
+    const target = change(id, (r) => {
+      if (r.state !== "working") refuse(`row ${r.id} is ${r.state}, not working`);
+      db.prepare("UPDATE items SET state = 'new', claimed_by = NULL, claimed_at = NULL WHERE id = ?").run(r.id);
+      return r.target;
+    });
+    log("release", { id, target });
   },
 
   escalate() {
     const reason = flags.reason ?? die("give --reason TEXT");
-    const r = row(idOf());
-    if (r.target === "owner") die(`row ${r.id} is already in the owner queue`);
-    db.prepare("UPDATE items SET target = 'owner', state = 'new', claimed_by = NULL, claimed_at = NULL, reason = ? WHERE id = ?").run(`escalated: ${oneLine(reason)}`, r.id);
-    log("escalate", { id: r.id, from: r.target, reason: oneLine(reason) });
+    const id = idOf();
+    const from = change(id, (r) => {
+      if (r.target === "owner") refuse(`row ${r.id} is already in the owner queue`);
+      db.prepare("UPDATE items SET target = 'owner', state = 'new', claimed_by = NULL, claimed_at = NULL, reason = ? WHERE id = ?").run(`escalated: ${oneLine(reason)}`, r.id);
+      return r.target;
+    });
+    log("escalate", { id, from, reason: oneLine(reason) });
   },
 
   list() {
