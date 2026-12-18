@@ -225,6 +225,68 @@ try {
   ok("escalate needs a reason and a project row; route needs a known project and an owner row; trust and hint survive the moves");
 
 
+  // intake: the owner's own words, named to a project by the session; and the owner's answer going back
+  const said = JSON.parse(run(["say", "--to", "alpha", "--title", "from the phone"], { input: "please look at the alpha batch job\n" }).stdout);
+  assert.deepEqual([said.added[0].target, said.added[0].reason], ["alpha", "chosen-by-intake"]);
+  const saidRow = takeUntil("alpha", said.added[0].id, T0 + 3000 * MIN);
+  assert.match(saidRow, /\nsource: owner\n/);
+  assert.match(saidRow, /\ntrust: owner\n/);
+  assert.match(saidRow, /\ntitle: from the phone\n/);
+  const linked = JSON.parse(run(["say"], { input: "see https://github.com/acme/beta-app/issues/80" }).stdout);
+  assert.equal(linked.added[0].target, "beta", "without --to the links decide");
+  const unsure = JSON.parse(run(["say"], { input: "no project in this one" }).stdout);
+  assert.deepEqual([unsure.added[0].target, unsure.added[0].reason], ["owner", "no-match"]);
+  assert.notEqual(run(["say", "--to", "nowhere"], { input: "x" }).status, 0);
+  assert.notEqual(run(["say", "--to", "owner"], { input: "x" }).status, 0);
+  assert.notEqual(run(["say", "--to", "alpha"], { input: "  \n" }).status, 0, "empty words are refused");
+  const sneaky = run(["add"], { input: JSON.stringify({ items: [{ source: "slack", key: "sneak", trust: "other", body: "b", to: "alpha" }] }) });
+  assert.notEqual(sneaky.status, 0);
+  assert.match(sneaky.stderr, /add takes slack and github items only/);
+  assert.match(list("--target", "alpha"), /./);
+  ok("say queues the owner's words as trusted; a project may be named only for them, and only one that exists");
+
+  const asked = parsed(add([item("ask", { body: "https://github.com/acme/alpha-app/issues/90 should we widen the scope?" })])).added[0].id;
+  const askedOut = takeUntil("alpha", asked, T0 + 3100 * MIN);
+  assert.equal(run(["escalate", String(asked), "--reason", "scope grows", "--claim", claimOf(askedOut)]).status, 0);
+  const ownerOut = run(["next", "--target", "owner"], { env: { INBOX_NOW: String(T0 + 3200 * MIN) } }).stdout;
+  let escalated = ownerOut;
+  for (let i = 0; i < 40 && idOf(escalated || "id: 0") !== asked; i++) {
+    escalated = run(["next", "--target", "owner"], { env: { INBOX_NOW: String(T0 + 3200 * MIN) } }).stdout;
+    if (!escalated) break;
+  }
+  assert.match(escalated, /\norigin: alpha\n/, "an escalated row remembers the project it came from");
+  const askedClaim = claimOf(escalated);
+  assert.notEqual(run(["answer", String(asked), "--claim", "wrong"], { input: "yes" }).status, 0);
+  assert.notEqual(run(["answer", String(asked), "--claim", askedClaim], { input: "" }).status, 0);
+  const answered = JSON.parse(run(["answer", String(asked), "--claim", askedClaim], { input: "yes, widen it" }).stdout);
+  assert.equal(answered.target, "alpha");
+  const back = takeUntil("alpha", answered.queued, T0 + 3300 * MIN);
+  assert.match(back, /\ntrust: owner\n/);
+  assert.match(back, /\nreason: answer-to:\d+\n/);
+  assert.match(back, /\ntitle: Re: /);
+  assert.match(back, /yes, widen it/);
+  assert.notEqual(run(["hint", String(asked)]).status, 0, "the owner row is gone once answered");
+  ok("an escalated row remembers its project; answer sends the owner's reply back there as trusted and removes the owner row");
+
+  const orphan = parsed(add([item("orphan", { body: "no link" })])).added[0].id;
+  let orphanOut = "";
+  for (let i = 0; i < 40 && !orphanOut.includes(`id: ${orphan}\n`); i++) {
+    orphanOut = run(["next", "--target", "owner"], { env: { INBOX_NOW: String(T0 + 3400 * MIN) } }).stdout;
+    if (!orphanOut) break;
+  }
+  assert.ok(orphanOut, "the owner row to answer was not taken");
+  const refusedAnswer = run(["answer", String(orphan), "--claim", claimOf(orphanOut)], { input: "x" });
+  assert.equal(refusedAnswer.status, 1);
+  assert.match(refusedAnswer.stderr, /came from no project/);
+  const notOwner = run(["answer", String(said.added[0].id), "--claim", "x"], { input: "x" });
+  assert.match(notOwner.stderr, /not in the owner queue|no row/);
+  ok("a row that came from no project cannot be answered, only routed or dropped; a project row cannot be answered");
+
+  const named = run(["projects"]).stdout;
+  assert.match(named, /^alpha\t.*\tapp, alpha-batch$/m);
+  assert.match(named, /^beta\t.*\tbeta-app$/m);
+  ok("projects lists every project with its work directory and repositories");
+
   // concurrent next with the same hold: exactly one caller gets the one row (criterion 18)
   drain("beta", T0 + 5000 * MIN);
   parsed(add([item("only-one", { body: "https://github.com/acme/beta-app/issues/200" })]));
@@ -253,20 +315,20 @@ try {
 
   // a row that comes back is printed by watch again: release, and an ended lease with nobody calling next
   drain("beta", T0 + 5300 * MIN);
-  const back = parsed(add([item("comes-back", { body: "https://github.com/acme/beta-app/issues/400" })])).added[0].id;
+  const returned = parsed(add([item("comes-returned", { body: "https://github.com/acme/beta-app/issues/400" })])).added[0].id;
   const watcher = spawn(process.execPath, [inboxJs, "watch", "--target", "beta", "--interval", "0.2"], { cwd: top, env: env({ INBOX_NOW: String(T0) }) });
   let seen = "";
   watcher.stdout.on("data", (d) => { seen += d; });
-  const prints = () => seen.split("\n").filter((l) => l.startsWith(`${back}\t`)).length;
+  const prints = () => seen.split("\n").filter((l) => l.startsWith(`${returned}\t`)).length;
   const until = async (n) => { for (let i = 0; i < 50 && prints() < n; i++) await new Promise((r2) => setTimeout(r2, 100)); return prints(); };
   try {
     assert.equal(await until(1), 1, "the new row is printed once");
-    const takenAt = claimOf(takeUntil("beta", back, T0 - 120 * MIN)); // taken two hours before the watcher's clock: its lease has ended
+    const takenAt = claimOf(takeUntil("beta", returned, T0 - 120 * MIN)); // taken two hours before the watcher's clock: its lease has ended
     assert.ok(takenAt);
     assert.equal(await until(2), 2, "watch returns an expired row to new and prints it again");
-    const again = claimOf(takeUntil("beta", back, T0));
+    const again = claimOf(takeUntil("beta", returned, T0));
     await new Promise((r2) => setTimeout(r2, 600)); // watch only notices a return it saw the row leave first (within one interval it cannot)
-    assert.equal(run(["release", String(back), "--claim", again]).status, 0);
+    assert.equal(run(["release", String(returned), "--claim", again]).status, 0);
     assert.equal(await until(3), 3, "a released row is printed again");
     await new Promise((r2) => setTimeout(r2, 600));
     assert.equal(prints(), 3, "and not more than once per return");
@@ -324,6 +386,55 @@ try {
   assert.equal(again2.skipped, 1, "the old key of a waiting row is still known");
   ok("seen keeps the key of a row that is still in the queue, so the same message is not queued twice");
 
+  // criterion 15: hint for one project, several, and none
+  const hintRows = parsed(add([
+    item("hint-both", { body: "https://github.com/acme/alpha-app/issues/1 https://github.com/acme/beta-app/issues/2" }),
+    item("hint-none", { body: "https://elsewhere.example.invalid/x" }),
+  ])).added;
+  const both = run(["hint", String(hintRows[0].id)]).stdout;
+  assert.match(both, /^alpha: github:acme\/alpha-app$/m);
+  assert.match(both, /^beta: github:acme\/beta-app$/m);
+  assert.match(run(["hint", String(hintRows[1].id)]).stdout, /^no project matches its links$/m);
+  ok("hint names every project a row's links match, or says none does");
+
+  // the owner's words do not need every project readable; links do. Only a named project must be readable
+  const sayAmong = (args, input) => spawnSync(process.execPath, [inboxJs, ...args], { cwd: top, input, encoding: "utf8", env: env({ INBOX_HOME: home2 }) });
+  assert.equal(sayAmong(["say", "--to", "alpha"], "alpha work").status, 0, "alpha is readable, so the words can go there");
+  assert.match(sayAmong(["say", "--to", "no-agents"], "x").stderr, /no-agents \(.*\) cannot be read/);
+  assert.match(sayAmong(["say"], "https://github.com/acme/alpha-app/issues/1").stderr, /cannot be read/, "without --to the links decide, so every project must be readable");
+  ok("say --to needs only the named project readable; routing by links needs all of them");
+
+  // add is for watchers: no owner source, no named project; and the batch is an object
+  for (const batch of [{ items: [item("w1", { source: "owner", trust: "owner" })] }, { items: [item("w2", { to: "alpha" })] }]) {
+    const res = run(["add"], { input: JSON.stringify(batch) });
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /add takes slack and github items only/);
+  }
+  for (const text of ["null", "[]", "7"]) assert.match(run(["add"], { input: text }).stderr, /stdin must be a JSON object/, text);
+  ok("add refuses owner items and a named project, and a batch that is not an object, in one line");
+
+  // answer needs the origin to still be a project; route forgets the origin
+  const home3 = join(top, "roles3");
+  mkdirSync(home3);
+  writeFileSync(join(home3, "config.json"), JSON.stringify({ projects: [alpha, beta] }));
+  const in3 = (args, input, at = T0) => spawnSync(process.execPath, [inboxJs, ...args], { cwd: top, input, encoding: "utf8", env: env({ INBOX_HOME: home3, INBOX_NOW: String(at) }) });
+  in3(["add"], JSON.stringify({ items: [item("gone", { body: "https://github.com/acme/beta-app/issues/500" })] }));
+  const goneClaim = claimOf(in3(["next", "--target", "beta"]).stdout);
+  assert.equal(in3(["escalate", "1", "--reason", "q", "--claim", goneClaim]).status, 0);
+  const ownerTaken = in3(["next", "--target", "owner"]).stdout;
+  const ownerClaim = claimOf(ownerTaken);
+  assert.match(ownerTaken, /\norigin: beta\n/);
+  writeFileSync(join(home3, "config.json"), JSON.stringify({ projects: [alpha] }));
+  const stale = in3(["answer", "1", "--claim", ownerClaim], "yes");
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /beta, where row 1 came from, is no longer a project/);
+  assert.match(in3(["list", "--target", "owner"]).stdout, /owner\tworking\t/, "the owner row is still there");
+  assert.equal(in3(["route", "1", "--to", "alpha"]).status, 0, "the owner can still hand it to a project that exists");
+  const rerouted = in3(["next", "--target", "alpha"]).stdout;
+  assert.match(rerouted, /\ntarget: alpha\n/);
+  assert.doesNotMatch(rerouted, /\norigin:/, "route forgets where the row was escalated from");
+  ok("answer refuses when the project the row came from is gone, and keeps the owner row; route then clears the origin");
+
   // list and watch show no body; a hostile body stays text
   const secret = "SECRET-BODY-MARKER";
   const hostile = `'); DROP TABLE items; -- ${secret}`;
@@ -361,7 +472,7 @@ try {
 
   // the log has one line per change and never a body
   const lines = readFileSync(join(home, "queue", "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  for (const event of ["add", "next", "done", "route", "escalate", "release", "lease-expired"]) {
+  for (const event of ["add", "next", "done", "route", "escalate", "release", "lease-expired", "answer"]) {
     assert.ok(lines.some((l) => l.event === event), `no ${event} line`);
   }
   assert.ok(!readFileSync(join(home, "queue", "log.jsonl"), "utf8").includes(secret));

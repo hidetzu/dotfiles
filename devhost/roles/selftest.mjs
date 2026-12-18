@@ -34,6 +34,17 @@ try {
   assert.match(started.stdout, /named 日本語フォルダ-pm/);
   assert.match(started.stdout, /request queue tool is .*inbox\.mjs/);
   assert.doesNotMatch(run("start-role.mjs", "reviewer", "--dry-run").stdout, /request queue tool/);
+  const remoteDry = run("start-role.mjs", "pm", "--remote", "--dry-run").stdout;
+  assert.match(remoteDry, /"--remote-control" "日本語フォルダ-pm"/);
+  assert.doesNotMatch(started.stdout, /remote-control/);
+  const intakeDry = run("start-role.mjs", "intake", "--dry-run");
+  assert.equal(intakeDry.status, 0, intakeDry.stderr);
+  assert.match(intakeDry.stdout, /"-n" "intake" "--model" "sonnet" "You are the intake session/);
+  assert.match(intakeDry.stdout, /request queue tool is .*inbox\.mjs/);
+  assert.match(run("start-role.mjs", "intake", "--model", "opus", "--remote", "--dry-run").stdout, /"--model" "opus" "--remote-control" "intake"/);
+  assert.match(run("start-role.mjs", "intake", "codex", "--dry-run").stderr, /need claude/);
+  assert.match(run("start-role.mjs", "intake", "--project", "x", "--dry-run").stderr, /no project/);
+  assert.match(run("start-role.mjs", "pm", "--model", "opus", "--dry-run").stderr, /intake role/);
   assert.ok(!existsSync(join(work, ".roles")));
   ok("the list is read and a dry run writes nothing");
 
