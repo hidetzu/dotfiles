@@ -1,6 +1,6 @@
 # 依頼のキュー（watcher、inbox、PM）の設計
 
-⚠ 設計の下書き。実装済みなのは `inbox` と `repos.mjs` の `## 振り分け`、起動の `start-role.mjs` まで。watcher と `roles.md` の PM の決めはこれから。「Human Decision」の未決が残っている。
+⚠ 設計の下書き。実装済みなのは `inbox`、`repos.mjs` の `## 振り分け`、起動の `start-role.mjs`、`roles.md` の PM の手順（実際のセッションでは未確認）。watcher はこれから。「Human Decision」の未決が残っている。
 
 ## Goal
 

@@ -32,7 +32,7 @@ Slack / GitHub ─▶ watcher ─▶ inbox ─▶ プロジェクトの PM ─�
 | `start-role.mjs`、`checkout.mjs`、`repos.mjs` | 使える（`pm`、`dispatcher`、`reviewer`） |
 | `inbox.mjs`（キュー） | 使える。自己テストあり |
 | `slack-watch`、`github-watch` | まだない。`inbox add` に JSON を渡せば、手で積める |
-| PM が `inbox` を使う決め（`roles.md`） | まだない |
+| PM が `inbox` を使う決め（`roles.md` の「依頼のキュー」） | 書いた。実際の PM のセッションでは未確認 |
 | devhost の `init` での Node の導入 | まだない。`node:sqlite` が使える版を別に入れる（動作を確かめたのは v26.15.0 だけ） |
 
 ## 作業ディレクトリ
