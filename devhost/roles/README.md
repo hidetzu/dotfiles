@@ -107,7 +107,7 @@ done
 cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 ```
 
-- 雛形の `allow` は空。roles.md のとおり、push とマージは毎回聞く。前もって許可するものは、オーナーが `allow` に足す。
+- 雛形の `allow` は空なので、このままではすべて毎回聞く。聞かずに進めてよい操作は、オーナーが `allow` に足す（roles.md の「マージと push」）。roles.md の「必ず止まる」に当たる操作は、`allow` に書いても聞く。
 - 全役に共通の `deny`（4 つの雛形で同じ。selftest が pm のものと突き合わせる）：
   - force push（フラグが前でも後ろでも、`+` つきの refspec も）と、`--mirror`・`--prune`（リモートのブランチを消しうる）
   - `git -C`、`--git-dir`、`--work-tree`、`-c` を挟んだ push（この形はほかの規則に当たらないため、まとめて止める。push は clone の中で `git push …` と書く）
