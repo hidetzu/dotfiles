@@ -13,10 +13,11 @@ make deploy ROLE=devhost
 ## 全体像
 
 ```text
-Slack / GitHub ─▶ watcher ─▶ inbox ─▶ プロジェクトの PM ─▶ dispatcher ─▶ worker ─▶ reviewer
-                               │             ▲
-                               └ 当たらない ▶ owner のキュー ─ オーナーが route ─┘
-スマホ（Remote Control）────────────────────▶ PM（キューを通らない）
+Slack ─▶ watcher ─ add ─┐
+                        ├▶ inbox ─▶ プロジェクトの PM ─▶ dispatcher ─▶ worker ─▶ reviewer
+スマホ ─▶ intake ─ say ─┘   │             ▲
+                            └ 当たらない ▶ owner のキュー ─ intake が route ─┘
+スマホから PM に直接（任意）──────────────▶ PM（キューを通らない）
 ```
 
 - **watcher**：自分の監視対象を見て、依頼をキューに積む。振り分けも本文の判断もしない。

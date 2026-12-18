@@ -196,7 +196,6 @@ GitHub の issue、PR、コメントを見張る watcher は作らない。オ�
 | `listed` | 設定の `listed` にいる人 | Human Decision 2 の答えに従う |
 | `other` | それ以外 | **必ずオーナーに上げる。タスクにしない** |
 
-
 ### PM（`roles.md` に足す）
 
 - PM は `inbox watch`（Claude Code では Monitor）で見張り、`inbox next` で取り、処理したら `inbox done` で消す。Codex の PM には Monitor がないため、人が依頼したときに `inbox next` を呼ぶ。
