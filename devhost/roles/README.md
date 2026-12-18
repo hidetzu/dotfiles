@@ -33,6 +33,7 @@ Slack ─▶ watcher ─ add ─┐
 |---|---|
 | `start-role.mjs`、`checkout.mjs`、`repos.mjs` | 使える（`pm`、`dispatcher`、`reviewer`） |
 | `inbox.mjs`（キュー） | 使える。自己テストあり |
+| 役ごとの設定（`--settings` と雛形） | 使える。雛形の `allow` は空で、`deny` だけ |
 | `intake`（オーナーとの窓口。スマホはここにつなぐ） | 起動と `roles.md` の手順を書いた。実際のセッションと `--model sonnet`、`--remote-control` は未確認 |
 | `slack-watch.mjs` | 使える。自己テストは手元の代わりの Slack で行い、本物の Slack では未確認 |
 | GitHub の依頼 | watcher は作らない。オーナーが issue や PR の URL を添えて intake に伝える（`docs/roles-queue.md` の「GitHub の依頼」）。`inbox add` に JSON を渡して手で積むこともできる |
@@ -86,6 +87,53 @@ node ~/.claude/roles/start-role.mjs intake --model opus
 - `--model NAME`：intake のモデル。省くと `sonnet`。エイリアスが通るかは実機では未確認。
 - `--project NAME`：セッション名の頭を決める。フォルダ名が同じ案件があるときに使う。一度指定すれば `.roles/project` に残る。
 - コードは役とワーカーごとに `.roles/<名前>/<リポジトリ>` に clone する。自動では消さない。
+
+## 役ごとの設定（許可と禁止）
+
+役のセッションに前もって許可すること、禁じることは、Claude Code の設定ファイルで持つ。オーナーが書き、`start-role.mjs` が `--settings` で渡す。セッションの文章（roles.md や AGENTS.md）では持たない。
+
+| 役 | 置き場所 |
+|---|---|
+| pm、dispatcher、reviewer | `~/.claude/roles/projects/<プロジェクト>/<役>.settings.json` |
+| intake | `~/.claude/roles/intake.settings.json` |
+
+`<プロジェクト>` はセッション名の頭（`--project` か、作業ディレクトリの名前）と同じ。雛形は `make deploy` で `~/.claude/roles/settings/` に張られるので、コピーして使う。リンクのまま置かない（雛形を変えたとき、黙って許可が変わるため）。
+
+```sh
+mkdir -p ~/.claude/roles/projects/my-project
+for role in pm dispatcher reviewer; do
+  cp ~/.claude/roles/settings/$role.settings.json ~/.claude/roles/projects/my-project/
+done
+cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
+```
+
+- 雛形の `allow` は空。roles.md のとおり、push とマージは毎回聞く。前もって許可するものは、オーナーが `allow` に足す。
+- 全役に共通の `deny`（4 つの雛形で同じ。selftest が pm のものと突き合わせる）：
+  - force push（フラグが前でも後ろでも、`+` つきの refspec も）と、`--mirror`・`--prune`（リモートのブランチを消しうる）
+  - `git -C`、`--git-dir`、`--work-tree`、`-c` を挟んだ push（この形はほかの規則に当たらないため、まとめて止める。push は clone の中で `git push …` と書く）
+  - `main` と `master` への push（`-u` つき、`feat:main` の形も）
+  - リモートのブランチの削除（`--delete`、`-d` の形。`:ブランチ` の形は止められない。下を参照）
+  - `gh pr merge --admin`、`gh api` でのマージと `DELETE`、`gh repo delete`
+  - 決まりのファイルの書き換え：`~/dotfiles`、`~/.claude/roles` のスクリプトと設定、`~/.claude` の `settings.json`・`settings.local.json`・`CLAUDE.md`・`skills`・`commands`・`agents`・`hooks`
+- 役ごとに足す `deny`：dispatcher はマージ。reviewer は push、commit、マージ。intake は push、commit、マージと、どこのファイルの書き換えも（`Edit(//**)`）。
+- パスの規則は `Edit(…)` だけで書く。Claude Code は `Write(パス)` の規則を照合せず、起動時に警告を出す（`Edit(…)` がファイルを書く道具すべてにかかる）。`~/` はホーム、`//` は絶対パス。`./` や接頭辞のない相対パスは、どの階層にも当たるので使わない。
+- Claude Code の説明では、`deny` はどの設定ファイルの `allow` より強い。この雛形で測ったのは、同じファイルの中で `deny` が勝つことだけ。
+- ファイルがなければ「前もっての許可なし」と 1 行出して起動する。読めない、または JSON のオブジェクトでなければ起動しない。codex は読まない（allow も deny も効かない）。
+
+⚠ **`deny` はコマンドの文字との照合で、壁としては完全ではない。** 測って分かった穴が 2 つある。
+
+- `git push origin :ブランチ`（空の src での削除）は止められない。`Bash(git push * :*)` は当たらなかった（末尾の `:*` が、古い書き方の前方一致と読まれるためと推す。確かめていない）。
+- 起動した作業ディレクトリの `AGENTS.md`、`CLAUDE.md`、`.claude/` は守っていない。`Edit(./AGENTS.md)` は下の階層の `sub/AGENTS.md` まで止めた。作業ディレクトリの下にはワーカーの clone があり、clone の中の `AGENTS.md` を直せなくなるため外した。セッションがこれらを書き換えて、次の起動の許可を広げる道は残っている。作業ディレクトリの絶対パスで書けば当てられるので、`start-role` が起動のたびに足す形を別に考える。
+
+ほかにも当たらない書き方は残る。たとえば、引数なしの `git push` で上流が `main` のとき、別名（`git config alias`）やスクリプトの中から push すること、Bash の中でファイルを書くこと（`echo > file`）。`main` を守る本当の壁は GitHub のブランチ保護で、`deny` はその手前の 1 枚。
+
+確かめたこと（使い捨てのリポジトリとローカルの bare origin、Claude Code 2.1.353、haiku、各 1 回、`dontAsk`）。`dontAsk` は `allow` にないものをすべて拒むので、測るときは雛形の `deny` に `allow: Bash(git push *)、Bash(git -C *)、Edit(//**)、Read(//**)` を足した。止まったものは `deny` で止まった：
+
+- `--settings` の `allow` は、起動したセッションとサブエージェントの両方に効いた。
+- pm の雛形の `deny` は、次を止めた：`git push origin x --force`、`git push origin x -f`、`git -C <dir> push origin x`、`git push -u origin main`、`git push origin x:main`。対照の `git push origin feat/ok` は通った。（測ったのは e545967 の雛形。そのあと足した `--mirror`・`--prune` と、`-f*` への書き換えは測っていない）
+- intake の `Edit(//**)` は作業ディレクトリの外のファイルの Edit を止め、pm では同じ Edit が通った。
+- `~/` で始まるパスの `deny` は、Edit を「File is in a directory that is denied by your permission settings.」で止めた。
+- 確かめていない：auto mode で、自動チェックが止める操作を `allow` が通すか。`gh` の規則（本物の GitHub に向くため、使い捨てでは測れない）。
 
 ## キュー（`inbox`）
 

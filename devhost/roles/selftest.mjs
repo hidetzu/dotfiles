@@ -115,6 +115,37 @@ try {
     rmSync(join(work, ".roles"), { recursive: true, force: true });
   }
   assert.match(run("start-role.mjs", "pm", "--project", "..", "--dry-run").stderr, /may not start with a dot/);
+
+  // The templates the owner copies. Each must start its role. The denies every role shares are written
+  // four times, so the four are cross-checked against pm's: one left out of one file fails here.
+  // This checks the words of the rules, not that Claude Code matches them.
+  const own = { pm: [], dispatcher: ["Bash(gh pr merge*)"], reviewer: ["Bash(git push*)", "Bash(git commit*)", "Bash(gh pr merge*)"],
+    intake: ["Bash(git push*)", "Bash(git commit*)", "Bash(gh pr merge*)", "Edit(//**)"] };
+  const denyOf = (role) => JSON.parse(readFileSync(script(`settings/${role}.settings.json`), "utf8")).permissions;
+  const shared = denyOf("pm").deny;
+  for (const rule of ["Bash(git push * --force*)", "Bash(git push * main)", "Bash(git -C * push*)",
+    "Bash(gh pr merge --admin*)", "Bash(gh api *merge*)", "Edit(~/dotfiles/**)"]) {
+    assert.ok(shared.includes(rule), `pm lacks ${rule}`);
+  }
+  for (const [role, extra] of Object.entries(own)) {
+    const permissions = denyOf(role);
+    assert.deepEqual(permissions.allow, [], `${role}: the template approves nothing in advance yet`);
+    assert.deepEqual(permissions.deny.filter((r) => !extra.includes(r)), shared, `${role}: the shared denies differ from pm's`);
+    for (const rule of extra) assert.ok(permissions.deny.includes(rule), `${role} lacks ${rule}`);
+    assert.equal(new Set(permissions.deny).size, permissions.deny.length, `${role} repeats a rule`);
+    // Claude Code matches no file rule written as Write(path), and warns at start; Edit(path) covers every file-writing tool.
+    assert.ok(!permissions.deny.some((r) => r.startsWith("Write(")), `${role} has a Write(path) rule, which is never matched`);
+    // Measured with Claude Code 2.1.353: Bash(git push * :*) did not stop "git push origin :feat/del", and
+    // Edit(./AGENTS.md) also stopped sub/AGENTS.md, which would keep workers from editing a clone's own file.
+    assert.ok(!permissions.deny.some((r) => r.endsWith(":*)")), `${role} has a rule ending in :*, which did not match`);
+    assert.ok(!permissions.deny.some((r) => /^Edit\((\.\/|[^~/])/.test(r)), `${role} has a relative path rule, which matches at every depth`);
+    const target = role === "intake" ? join(home, "intake.settings.json") : join(settings, `${role}.settings.json`);
+    writeFileSync(target, readFileSync(script(`settings/${role}.settings.json`)));
+    const dry = run("start-role.mjs", role, "--dry-run");
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.match(dry.stdout, new RegExp(`"--settings" "[^"]*${role}\\.settings\\.json"`));
+  }
+  ok("each template starts its role and carries the denies every role shares");
   ok("a settings file that is not a JSON object stops the start before anything is written");
 
   const one = get("worker-1", "app", "--branch", "feat/a");
