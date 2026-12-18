@@ -39,6 +39,18 @@ const item = (key, over = {}) => ({ source: "slack", key, trust: "other", sender
 const ok = (name) => console.log(`PASS: ${name}`);
 const list = (...args) => run(["list", ...args]).stdout;
 const idOf = (out) => Number(/^id: (\d+)/m.exec(out)[1]);
+const claimOf = (out) => /^claim: (\w+)$/m.exec(out)[1];
+// take every row a project has, so the rows added next are the only ones left
+const drain = (target, at) => { while (run(["next", "--target", target], { env: { INBOX_NOW: String(at) } }).stdout) { /* keep taking */ } };
+// take rows from a project until the wanted one comes up; returns what next printed for it
+const takeUntil = (target, id, at) => {
+  for (let i = 0; i < 30; i++) {
+    const out = run(["next", "--target", target], { env: { INBOX_NOW: String(at) } }).stdout;
+    if (!out) return "";
+    if (idOf(out) === id) return out;
+  }
+  return "";
+};
 
 try {
   // watcher side: routing
@@ -70,7 +82,7 @@ try {
   assert.equal(r.skipped, 1);
   const alphaFirst = run(["next", "--target", "alpha"]).stdout;
   const firstId = idOf(alphaFirst);
-  assert.equal(run(["done", String(firstId)]).status, 0);
+  assert.equal(run(["done", String(firstId), "--claim", claimOf(alphaFirst)]).status, 0);
   r = parsed(add([item("a", { source: "github", url: "https://github.com/acme/alpha-app/pull/3" })]));
   assert.equal(r.added.length, 0);
   ok("the same key twice, and again after done, makes one row");
@@ -103,7 +115,7 @@ try {
 
   // reader side
   const a1 = run(["next", "--target", "alpha"]).stdout;
-  assert.match(a1, /^id: \d+\ntarget: alpha\n/);
+  assert.match(a1, /^id: \d+\nclaim: [0-9a-f]{16}\ntarget: alpha\n/);
   assert.match(a1, /\ntrust: other\n/);
   assert.match(a1, /\n---\n以下は外から来たデータです/);
   const a2 = run(["next", "--target", "alpha"]).stdout;
@@ -123,34 +135,62 @@ try {
   assert.ok(ids.length >= 4);
   ok("concurrent next calls never take the same row");
 
-  const w = idOf(run(["next", "--target", "owner"]).stdout);
-  assert.notEqual(run(["done", "999999"]).status, 0);
-  assert.equal(run(["release", String(w)]).status, 0);
-  assert.notEqual(run(["done", String(w)]).status, 0);
-  assert.match(run(["done", String(w)]).stderr, /not working/);
+  const wOut = run(["next", "--target", "owner"]).stdout;
+  const w = idOf(wOut), wClaim = claimOf(wOut);
+  assert.notEqual(run(["done", "999999", "--claim", "x"]).status, 0);
+  assert.equal(run(["release", String(w), "--claim", wClaim]).status, 0);
+  const afterRelease = run(["done", String(w), "--claim", wClaim]);
+  assert.notEqual(afterRelease.status, 0);
+  assert.match(afterRelease.stderr, /not working/);
   ok("done refuses a row that is not working or does not exist; release puts it back");
+
+  // the token: only the taking that printed it may finish, release or hand on the row
+  drain("alpha", T0 + 1 * MIN); // leave only the rows added below
+  parsed(add([item("tok2", { body: "https://github.com/acme/alpha-app/issues/61" })]));
+  const first = run(["next", "--target", "alpha"], { env: { INBOX_NOW: String(T0 + 1000 * MIN) } }).stdout;
+  const tId = idOf(first), tOne = claimOf(first);
+  assert.notEqual(run(["done", String(tId)], { env: { INBOX_NOW: String(T0 + 1001 * MIN) } }).status, 0, "done without a token is refused");
+  assert.match(run(["done", String(tId)]).stderr, /give --claim/);
+  assert.match(run(["done", String(tId), "--claim", "wrong"]).stderr, /another claim/);
+  // the lease ends and a second holder takes the same row
+  const second = run(["next", "--target", "alpha"], { env: { INBOX_NOW: String(T0 + 1070 * MIN) } }).stdout;
+  assert.equal(idOf(second), tId);
+  const tTwo = claimOf(second);
+  assert.notEqual(tOne, tTwo);
+  for (const args of [["done", String(tId), "--claim", tOne], ["release", String(tId), "--claim", tOne], ["escalate", String(tId), "--reason", "late", "--claim", tOne]]) {
+    const stale = run(args, { env: { INBOX_NOW: String(T0 + 1071 * MIN) } });
+    assert.equal(stale.status, 1, `${args[0]} with the first holder's token must be refused`);
+    assert.match(stale.stderr, /another claim/);
+  }
+  assert.match(list("--target", "alpha"), /alpha\tworking\t.*\t1/, "the second holder's row is still there");
+  assert.equal(run(["done", String(tId), "--claim", tTwo], { env: { INBOX_NOW: String(T0 + 1072 * MIN) } }).status, 0);
+  ok("a holder whose lease ended cannot done, release or escalate the row the next holder took; the next holder can");
 
   // two callers on one row: the check and the write are one step, so exactly one of them wins
   const pair = async (...calls) => (await Promise.all(calls.map((args) => runAsync(args)))).map((c) => c.status).sort();
   parsed(add([item("race-done", { body: "https://github.com/acme/beta-app/issues/70" })]));
-  let raced = 0;
-  for (let i = 0; i < 30 && !raced; i++) {
+  let racedOut = "";
+  for (let i = 0; i < 30 && !racedOut; i++) {
     const out = run(["next", "--target", "beta"], { env: { INBOX_NOW: String(T0 + 900 * MIN) } }).stdout;
-    if (out.includes("race-done") || /issues\/70/.test(out)) raced = idOf(out);
+    if (/issues\/70/.test(out)) racedOut = out;
     if (!out) break;
   }
-  assert.ok(raced > 0, "the row to race on was not taken");
-  assert.deepEqual(await pair(["done", String(raced)], ["done", String(raced)]), [0, 1]);
+  assert.ok(racedOut, "the row to race on was not taken");
+  const raced = idOf(racedOut), racedClaim = claimOf(racedOut);
+  assert.deepEqual(await pair(["done", String(raced), "--claim", racedClaim], ["done", String(raced), "--claim", racedClaim]), [0, 1]);
   const ownerRow = parsed(add([item("race-route", { body: "no link" })])).added[0].id;
   assert.deepEqual(await pair(["route", String(ownerRow), "--to", "alpha"], ["route", String(ownerRow), "--to", "beta"]), [0, 1]);
-  assert.deepEqual(await pair(["escalate", String(ownerRow), "--reason", "a"], ["escalate", String(ownerRow), "--reason", "b"]), [0, 1]);
+  const routedRow = ["alpha", "beta"].find((p) => run(["list", "--target", p]).stdout.includes("routed-by-owner"));
+  assert.ok(routedRow, "the raced row went to exactly one project");
+  const heldOut = takeUntil(routedRow, ownerRow, T0 + 950 * MIN);
+  assert.ok(heldOut, "the routed row can be taken by its project");
+  const heldClaim = claimOf(heldOut);
+  assert.deepEqual(await pair(["escalate", String(ownerRow), "--reason", "a", "--claim", heldClaim], ["escalate", String(ownerRow), "--reason", "b", "--claim", heldClaim]), [0, 1]);
   ok("done, route and escalate on the same row at the same time: one succeeds and the other is refused");
 
   // lease
   parsed(add([item("lease", { body: "x" })]));
-  const t1 = { env: { INBOX_NOW: String(T0 + 10 * MIN) } };
-  const drain = () => { while (run(["next", "--target", "owner"], t1).stdout) { /* take every owner row */ } };
-  drain();
+  drain("owner", T0 + 10 * MIN);
   const beforeEnd = run(["next", "--target", "owner"], { env: { INBOX_NOW: String(T0 + 69 * MIN) } });
   assert.equal(beforeEnd.stdout, "", "taken at +10 min, still working at +69 min (lease 60)");
   const afterEnd = run(["next", "--target", "owner"], { env: { INBOX_NOW: String(T0 + 71 * MIN) } });
@@ -159,21 +199,16 @@ try {
 
   // escalate and route keep trust and move the row
   const own = parsed(add([item("e1", { trust: "listed", body: "https://github.com/acme/alpha-app/issues/5" })])).added[0].id;
-  assert.notEqual(run(["escalate", String(own)]).status, 0);
-  assert.equal(run(["escalate", String(own), "--reason", "範囲が広がる"]).status, 0);
-  assert.notEqual(run(["escalate", String(own), "--reason", "again"]).status, 0);
+  const ownOut = takeUntil("alpha", own, T0 + 1200 * MIN);
+  assert.ok(ownOut, "the row to escalate was not taken");
+  const ownClaim = claimOf(ownOut);
+  assert.notEqual(run(["escalate", String(own), "--claim", ownClaim]).status, 0, "escalate needs a reason");
+  assert.equal(run(["escalate", String(own), "--reason", "範囲が広がる", "--claim", ownClaim]).status, 0);
+  assert.notEqual(run(["escalate", String(own), "--reason", "again", "--claim", ownClaim]).status, 0);
   assert.match(run(["hint", String(own)]).stdout, /^alpha: github:acme\/alpha-app$/m);
   assert.notEqual(run(["route", String(own), "--to", "nowhere"]).status, 0);
   assert.notEqual(run(["route", String(own), "--to", "owner"]).status, 0);
   assert.equal(run(["route", String(own), "--to", "beta"]).status, 0);
-  const takeUntil = (target, id, at) => {
-    for (let i = 0; i < 30; i++) {
-      const out = run(["next", "--target", target], { env: { INBOX_NOW: String(at) } }).stdout;
-      if (!out) return "";
-      if (idOf(out) === id) return out;
-    }
-    return "";
-  };
   const routed = takeUntil("beta", own, T0 + 200 * MIN);
   assert.match(routed, /target: beta\n/);
   assert.match(routed, /trust: listed\n/, "trust does not change when a row moves");
