@@ -16,4 +16,5 @@ devhost/roles/start-role.mjs         .claude/roles/start-role.mjs
 devhost/roles/checkout.mjs           .claude/roles/checkout.mjs
 devhost/roles/repos.mjs              .claude/roles/repos.mjs
 devhost/roles/inbox.mjs              .claude/roles/inbox.mjs
+devhost/roles/slack-watch.mjs        .claude/roles/slack-watch.mjs
 devhost/roles/roles.md               .claude/roles/roles.md

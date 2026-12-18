@@ -6,6 +6,7 @@
 ```sh
 node devhost/roles/selftest.mjs          # 役の起動と clone。node と git だけで確かめる
 node devhost/roles/inbox-selftest.mjs    # キュー。node（node:sqlite が使える版）だけで確かめる
+node devhost/roles/slack-watch-selftest.mjs   # Slack の watcher。手元の代わりのサーバーで確かめる
 make deploy ROLE=devhost
 ```
 
@@ -31,7 +32,8 @@ Slack / GitHub ─▶ watcher ─▶ inbox ─▶ プロジェクトの PM ─�
 |---|---|
 | `start-role.mjs`、`checkout.mjs`、`repos.mjs` | 使える（`pm`、`dispatcher`、`reviewer`） |
 | `inbox.mjs`（キュー） | 使える。自己テストあり |
-| `slack-watch`、`github-watch` | まだない。`inbox add` に JSON を渡せば、手で積める |
+| `slack-watch.mjs` | 使える。自己テストは手元の代わりの Slack で行い、本物の Slack では未確認 |
+| `github-watch` | まだない。`inbox add` に JSON を渡せば、手で積める |
 | PM が `inbox` を使う決め（`roles.md` の「依頼のキュー」） | 書いた。実際の PM のセッションでは未確認 |
 | devhost の `init` での Node の導入 | まだない。`node:sqlite` が使える版を別に入れる（動作を確かめたのは、手元の v26.15.0 と、CI の Node 24（`node-version: 24`）） |
 
@@ -113,3 +115,24 @@ node ~/.claude/roles/start-role.mjs reviewer          # Codex なら reviewer co
 echo '{"items":[{"source":"github","key":"acme/app:1:2026-01-01","trust":"other","title":"example","url":"https://github.com/acme/app/issues/1","body":"text"}]}' \
   | node ~/.claude/roles/inbox.mjs add --dry-run
 ```
+
+## Slack の watcher
+
+```sh
+export SLACK_USER_TOKEN=...      # スコープは search:read のユーザートークン。ファイルには書かない
+node ~/.claude/roles/slack-watch.mjs --once --dry-run     # 振り分けの結果だけを見る
+node ~/.claude/roles/slack-watch.mjs                      # 常駐（intervalSeconds ごと）
+```
+
+`config.json` に次を足す。
+
+```json
+{ "slack": { "user": "<自分の Slack ユーザー ID>", "intervalSeconds": 120, "listed": ["<信頼する送信者の ID>"] } }
+```
+
+- メンション（`<@自分の ID>`）と DM（`to:<@自分の ID>`）を取る。自分の投稿は除く。
+- 取得に失敗したら（ネットワーク、`ok: false`、HTTP 500、JSON でない答え）、何も進めず、標準エラーに `FAILED` を出す。次の周に同じ範囲を取り直す。429 は `Retry-After` を待って最大 3 回やり直す。
+- 取得は「前回の位置の 1 時間前から」。`ts` が読めないメッセージが 1 件でもあれば、その周は失敗にして何も進めない。
+- トークンは `slack.com` か、このマシン（テスト用の代わりのサーバー）にしか送らない。`SLACK_API_BASE` がそれ以外を指していると起動を断る。`inbox` には、トークンを渡さない。
+- Slack の `search.messages` は legacy で、近い位置の一致が 1 件にまとまる。続けて届いたメンションが落ちることがある（Slack の挙動で、ここでは防げない）。
+- `to:` の指定が Web API で使えるかは、本物の Slack では確かめていない。
