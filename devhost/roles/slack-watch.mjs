@@ -26,15 +26,28 @@ if (argv.some((a) => !["--once", "--dry-run"].includes(a))) fail("usage: slack-w
 
 const configFile = join(home, "config.json");
 if (!existsSync(configFile)) fail(`${configFile} is missing`);
-const config = JSON.parse(readFileSync(configFile, "utf8")).slack ?? fail(`${configFile} needs a "slack" section`);
+let parsedConfig;
+try { parsedConfig = JSON.parse(readFileSync(configFile, "utf8")); } catch (e) { fail(`${configFile}: ${e.message}`); }
+const config = parsedConfig.slack ?? fail(`${configFile} needs a "slack" section`);
 const me = config.user ?? fail('"slack.user" is missing');
 const listed = new Set(config.listed ?? []);
 const token = process.env.SLACK_USER_TOKEN || fail("SLACK_USER_TOKEN is not set");
 const base = (process.env.SLACK_API_BASE ?? "https://slack.com/api").replace(/\/$/, "");
+// The token goes to this address. Only Slack's own, or this machine (a stand-in for tests), may receive it.
+{
+  let url;
+  try { url = new URL(base); } catch { fail("SLACK_API_BASE is not an address"); }
+  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  if (!(url.protocol === "https:" && url.hostname === "slack.com") && !loopback) {
+    fail(`SLACK_API_BASE points at ${url.hostname}, which is neither slack.com nor this machine, so the token would leave it. Unset it`);
+  }
+}
 const MARGIN_S = 3600;      // fetch again from an hour before the last message, so a late-indexed one is not lost
 const MAX_PAGES = 50;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const inbox = (args, input) => spawnSync(process.execPath, [join(here, "inbox.mjs"), ...args], { input, encoding: "utf8", env: process.env });
+// inbox has no use for the token or the API address, so it does not get them.
+const { SLACK_USER_TOKEN: _token, SLACK_API_BASE: _base, ...childEnv } = process.env;
+const inbox = (args, input) => spawnSync(process.execPath, [join(here, "inbox.mjs"), ...args], { input, encoding: "utf8", env: childEnv });
 
 // One API call. 429 waits for Retry-After and tries again, three times at most.
 const call = async (params) => {
@@ -74,6 +87,9 @@ const fetchSince = async (query, since) => {
   for (let page = 1; page <= MAX_PAGES; page++) {
     const { messages } = await call({ query, sort: "timestamp", sort_dir: "desc", count: "100", page: String(page) });
     const matches = messages?.matches ?? [];
+    // Without a usable ts the key and the cursor would be wrong. That is a failed round, not a message to skip.
+    const noTs = matches.find((m) => !(Number(m.ts) > 0));
+    if (noTs) throw new Error(`a message from Slack has no usable ts (${JSON.stringify(noTs.ts)}) in ${query}`);
     out.push(...matches.filter((m) => Number(m.ts) >= since));
     const oldest = matches.length ? Number(matches[matches.length - 1].ts) : 0;
     if (!matches.length || oldest < since || page >= (messages?.paging?.pages ?? 1)) return out;

@@ -136,6 +136,62 @@ try {
   assert.match(r.stderr, /rate limited/);
   ok("a 429 on every try is a failure, not an empty result");
 
+  // the window: since = cursor - 1 hour. A message inside it is fetched; one older is not, and the page walk stops there
+  const insideMargin = msg({ ts: ts(1800), text: "inside the hour https://github.com/acme/alpha-app/issues/21" });
+  const outsideMargin = msg({ ts: ts(9000), text: "far older https://github.com/acme/alpha-app/issues/22" });
+  answer = (query) => (query === "<@UME>" ? hit([insideMargin, outsideMargin], 3) : hit([]));
+  seen.length = 0;
+  r = await watch("--once");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /fetched 1, queued 1/, "only the message inside cursor - 1 hour is taken");
+  assert.ok(!seen.some((s) => s.query === "<@UME>" && s.page === "2"), "the walk stopped at the first page that reached past the window");
+  assert.ok(!inbox("list").stdout.includes("issues/22"));
+  ok("the fetch window starts one hour before the cursor: older messages are left out and the page walk stops there");
+
+  // the first query succeeds and the second fails: the cursor must not move for the half that worked
+  const cursorHalf = inbox("cursor", "slack").stdout.trim(), listHalf = inbox("list").stdout;
+  const halfNew = msg({ ts: ts(2), text: "half https://github.com/acme/alpha-app/issues/23" });
+  answer = (query) => (query === "<@UME>" ? hit([halfNew]) : { status: 500, body: "boom" });
+  r = await watch("--once");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /FAILED, nothing was advanced: HTTP 500/);
+  assert.equal(inbox("cursor", "slack").stdout.trim(), cursorHalf);
+  assert.equal(inbox("list").stdout, listHalf, "the half that worked was not queued either");
+  answer = (query) => (query === "<@UME>" ? hit([halfNew]) : hit([]));
+  r = await watch("--once");
+  assert.match(r.stdout, /queued 1/, "the next round takes it");
+  ok("a failure on the second query leaves the first query's messages unqueued and the cursor where it was");
+
+  // a message with no usable ts fails the round: its key and the cursor would be wrong
+  const listNoTs = inbox("list").stdout, cursorNoTs = inbox("cursor", "slack").stdout;
+  for (const broken of [{ ts: undefined }, { ts: "soon" }]) {
+    answer = () => hit([msg({ text: "x https://github.com/acme/alpha-app/issues/24", ...broken })]);
+    r = await watch("--once");
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /no usable ts/);
+  }
+  assert.equal(inbox("list").stdout, listNoTs);
+  assert.equal(inbox("cursor", "slack").stdout, cursorNoTs);
+  ok("a message without a usable ts fails the round and moves nothing");
+
+  // the token goes only to slack.com or to this machine
+  const reached = seen.length;
+  const elsewhere = spawnSync(process.execPath, [file("slack-watch.mjs"), "--once"], { env: { ...env, SLACK_API_BASE: "https://slack.example.invalid/api" }, encoding: "utf8" });
+  assert.equal(elsewhere.status, 1);
+  assert.match(elsewhere.stderr, /neither slack\.com nor this machine/);
+  assert.equal(seen.length, reached, "no request was made");
+  ok("an API address that is not slack.com or this machine is refused before any request");
+
+  // a broken config.json is one line, not a stack trace
+  const badHome = join(top, "badhome");
+  mkdirSync(badHome);
+  writeFileSync(join(badHome, "config.json"), "{ not json");
+  const badConfig = spawnSync(process.execPath, [file("slack-watch.mjs"), "--once"], { env: { ...env, INBOX_HOME: badHome }, encoding: "utf8" });
+  assert.equal(badConfig.status, 1);
+  assert.match(badConfig.stderr, /^slack-watch: .*config\.json: /);
+  assert.doesNotMatch(badConfig.stderr, /\n\s+at /);
+  ok("a config.json that is not JSON is reported in one line");
+
   assert.equal(spawnSync(process.execPath, [file("slack-watch.mjs"), "--once"], { env: { ...env, SLACK_USER_TOKEN: "" }, encoding: "utf8" }).status, 1);
   ok("without a token it refuses to start");
 } finally {
