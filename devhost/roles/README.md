@@ -108,12 +108,19 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 ```
 
 - 雛形の `allow` は空。roles.md のとおり、push とマージは毎回聞く。前もって許可するものは、オーナーが `allow` に足す。
-- `deny` は全役に共通で、force push、`main` と `master` への push、リモートのブランチの削除、`gh pr merge --admin`、`gh repo delete`、決まりのファイル（`~/dotfiles`、`~/.claude/roles` のスクリプトと設定、`~/.claude/settings.json`、`~/.claude/CLAUDE.md`）をファイルの道具で変えること。パスの規則は `Edit(…)` だけで書く。Claude Code は `Write(パス)` の規則を照合せず、起動時に警告を出す（`Edit(…)` がファイルを書く道具すべてにかかる）。
-- 役ごとに足す `deny`：dispatcher はマージ。reviewer は push、commit、マージ。intake は push、commit、マージと、すべてのファイルの書き換え（`Edit(**)`）。
-- `deny` は `allow` より強い。どの設定ファイルに書いた `allow` でも、`deny` に当たれば通らない。
+- 全役に共通の `deny`（4 つの雛形で同じ。selftest が pm のものと突き合わせる）：
+  - force push（フラグが前でも後ろでも、`+` つきの refspec も）
+  - `git -C`、`--git-dir`、`--work-tree`、`-c` を挟んだ push（この形はほかの規則に当たらないため、まとめて止める。push は clone の中で `git push …` と書く）
+  - `main` と `master` への push（`-u` つき、`feat:main` の形も）
+  - リモートのブランチの削除（`--delete`、`-d`、`:ブランチ` の形）
+  - `gh pr merge --admin`、`gh api` でのマージと `DELETE`、`gh repo delete`
+  - 決まりのファイルの書き換え：`~/dotfiles`、`~/.claude/roles` のスクリプトと設定、`~/.claude` の `settings.json`・`settings.local.json`・`CLAUDE.md`・`skills`・`commands`・`agents`・`hooks`、起動した作業ディレクトリの `.claude/`・`AGENTS.md`・`CLAUDE.md`
+- 役ごとに足す `deny`：dispatcher はマージ。reviewer は push、commit、マージ。intake は push、commit、マージと、どこのファイルの書き換えも（`Edit(//**)`）。
+- パスの規則は `Edit(…)` だけで書く。Claude Code は `Write(パス)` の規則を照合せず、起動時に警告を出す（`Edit(…)` がファイルを書く道具すべてにかかる）。`~/` はホーム、`//` は絶対パス、`./` は起動したフォルダから。
+- Claude Code の説明では、`deny` はどの設定ファイルの `allow` より強い。この雛形で測ったのは、同じファイルの中で `deny` が勝つことだけ。
 - ファイルがなければ「前もっての許可なし」と 1 行出して起動する。読めない、または JSON のオブジェクトでなければ起動しない。codex は読まない（allow も deny も効かない）。
 
-⚠ **`deny` はコマンドの形との照合で、壁としては完全ではない。** たとえば `git push` を引数なしで流して上流が `main` のとき、`git push origin HEAD:refs/heads/main` のような書き方、Bash の中でファイルを書くこと（`echo > file`）は、上の `deny` に当たらない。`main` を守る本当の壁は GitHub のブランチ保護で、`deny` はその手前の 1 枚。
+⚠ **`deny` はコマンドの文字との照合で、壁としては完全ではない。** 当たらない書き方は残る。たとえば、引数なしの `git push` で上流が `main` のとき、別名（`git config alias`）やスクリプトの中から push すること、Bash の中でファイルを書くこと（`echo > file`）。`main` を守る本当の壁は GitHub のブランチ保護で、`deny` はその手前の 1 枚。
 
 確かめたこと（使い捨てのリポジトリとローカルの bare origin、Claude Code 2.1.353、haiku、各 1 回）：`--settings` の `allow` は起動したセッションとサブエージェントの両方に効き、`deny` は force push を止めた。auto mode で、自動チェックが止める操作を `allow` が通すかは確かめていない。`~/` で始まるパスの `deny`（`Edit(~/…/**)`）は、Edit ツールを「File is in a directory that is denied by your permission settings.」で止め、対照の許したフォルダは書き換えられた（同じ条件、1 回）。
 

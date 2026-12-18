@@ -116,25 +116,28 @@ try {
   }
   assert.match(run("start-role.mjs", "pm", "--project", "..", "--dry-run").stderr, /may not start with a dot/);
 
-  // The templates the owner copies. Each must start, and each must carry the denies every role shares,
-  // so that copying one role's file never leaves out what all of them were meant to forbid.
-  const shared = ["Bash(git push --force *)", "Bash(git push -f *)", "Bash(git push origin main)", "Bash(git push --delete *)",
-    "Edit(~/dotfiles/**)", "Edit(~/.claude/roles/*.settings.json)", "Edit(~/.claude/roles/**/*.settings.json)",
-    "Edit(~/.claude/settings.json)", "Edit(~/.claude/CLAUDE.md)"];
-  const own = { pm: [], dispatcher: ["Bash(gh pr merge *)"], reviewer: ["Bash(git push *)", "Bash(gh pr merge *)"],
-    intake: ["Bash(git push *)", "Bash(gh pr merge *)", "Edit(**)"] };
+  // The templates the owner copies. Each must start its role. The denies every role shares are written
+  // four times, so the four are cross-checked against pm's: one left out of one file fails here.
+  // This checks the words of the rules, not that Claude Code matches them.
+  const own = { pm: [], dispatcher: ["Bash(gh pr merge*)"], reviewer: ["Bash(git push*)", "Bash(git commit*)", "Bash(gh pr merge*)"],
+    intake: ["Bash(git push*)", "Bash(git commit*)", "Bash(gh pr merge*)", "Edit(//**)"] };
+  const denyOf = (role) => JSON.parse(readFileSync(script(`settings/${role}.settings.json`), "utf8")).permissions;
+  const shared = denyOf("pm").deny;
+  for (const rule of ["Bash(git push * --force*)", "Bash(git push * main)", "Bash(git push * :*)", "Bash(git -C * push*)",
+    "Bash(gh pr merge --admin*)", "Bash(gh api *merge*)", "Edit(~/dotfiles/**)", "Edit(./AGENTS.md)"]) {
+    assert.ok(shared.includes(rule), `pm lacks ${rule}`);
+  }
   for (const [role, extra] of Object.entries(own)) {
-    const template = script(`settings/${role}.settings.json`);
-    const { permissions } = JSON.parse(readFileSync(template, "utf8"));
+    const permissions = denyOf(role);
     assert.deepEqual(permissions.allow, [], `${role}: the template approves nothing in advance yet`);
-    for (const rule of [...shared, ...extra]) assert.ok(permissions.deny.includes(rule), `${role} lacks ${rule}`);
+    assert.deepEqual(permissions.deny.filter((r) => !extra.includes(r)), shared, `${role}: the shared denies differ from pm's`);
+    for (const rule of extra) assert.ok(permissions.deny.includes(rule), `${role} lacks ${rule}`);
     assert.equal(new Set(permissions.deny).size, permissions.deny.length, `${role} repeats a rule`);
     // Claude Code matches no file rule written as Write(path), and warns at start; Edit(path) covers every file-writing tool.
     assert.ok(!permissions.deny.some((r) => r.startsWith("Write(")), `${role} has a Write(path) rule, which is never matched`);
     const target = role === "intake" ? join(home, "intake.settings.json") : join(settings, `${role}.settings.json`);
-    writeFileSync(target, readFileSync(template));
-    const args = role === "intake" ? ["intake", "--dry-run"] : [role, "--dry-run"];
-    const dry = run("start-role.mjs", ...args);
+    writeFileSync(target, readFileSync(script(`settings/${role}.settings.json`)));
+    const dry = run("start-role.mjs", role, "--dry-run");
     assert.equal(dry.status, 0, dry.stderr);
     assert.match(dry.stdout, new RegExp(`"--settings" "[^"]*${role}\\.settings\\.json"`));
   }
