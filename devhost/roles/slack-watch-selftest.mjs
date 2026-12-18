@@ -148,6 +148,16 @@ try {
   assert.ok(!inbox("list").stdout.includes("issues/22"));
   ok("the fetch window starts one hour before the cursor: older messages are left out and the page walk stops there");
 
+  // the window hangs on the stored cursor, not on the clock: with the cursor two hours back, a message 2.5 hours old is inside it
+  const oldCursor = spawnSync(process.execPath, [file("inbox.mjs"), "add"], { input: JSON.stringify({ items: [], cursor: { name: "slack", value: ts(7200) } }), encoding: "utf8", env });
+  assert.equal(oldCursor.status, 0, oldCursor.stderr);
+  const behind = msg({ ts: ts(9000), text: "behind the clock, inside the cursor's window https://github.com/acme/alpha-app/issues/25" });
+  answer = (query) => (query === "<@UME>" ? hit([behind]) : hit([]));
+  r = await watch("--once");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /fetched 1, queued 1/, "the window starts one hour before the cursor, not one hour before now");
+  ok("the fetch window is measured from the stored cursor");
+
   // the first query succeeds and the second fails: the cursor must not move for the half that worked
   const cursorHalf = inbox("cursor", "slack").stdout.trim(), listHalf = inbox("list").stdout;
   const halfNew = msg({ ts: ts(2), text: "half https://github.com/acme/alpha-app/issues/23" });
