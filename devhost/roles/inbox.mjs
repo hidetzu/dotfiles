@@ -17,7 +17,8 @@
 //
 // A message body comes from outside. It is stored as text, bound as a parameter, and printed under a notice.
 // Settings: <home>/config.json. <home> is $INBOX_HOME, else ($CLAUDE_CONFIG_DIR or ~/.claude)/roles.
-// INBOX_NOW (ms since the epoch) and INBOX_FAIL=add exist only so the selftest can move the clock and break a write.
+// INBOX_NOW (ms since the epoch), INBOX_FAIL=add|cursor and INBOX_PAUSE=change|next exist only so the selftest can move the
+// clock, break a write, and hold a transaction open between its read and its write so two callers overlap.
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -69,16 +70,23 @@ for (const p of projects) if (p.error) process.stderr.write(`inbox: ${p.name} is
 const repoKey = (text) => {
   let m = /^(?:https?:\/\/(?:www\.)?|git@|ssh:\/\/git@)github\.com[/:]([^/\s]+)\/([^/\s#?]+?)(?:\.git)?(?:[/#?]|$)/i.exec(text);
   if (m) return `github:${m[1]}/${m[2]}`.toLowerCase();
-  m = /\/v1\/repos\/([^/\s?#]+)/.exec(text) ?? /\/codecommit\/repositories\/([^/\s?#]+)/.exec(text)
+  // The host is fixed: a body from outside may carry any URL, and only AWS's own addresses name a CodeCommit repository.
+  // The key is the repository name alone (no region or account), so same-named repositories in two regions collide.
+  m = /^https:\/\/git-codecommit\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?\/v1\/repos\/([^/\s?#]+)/i.exec(text)
+    ?? /^https:\/\/(?:[a-z0-9-]+\.)?console\.aws\.amazon\.com(?:\.cn)?\/(?:codesuite\/)?codecommit\/repositories\/([^/\s?#]+)/i.exec(text)
     ?? /^codecommit(?:::[^:]*)?:\/\/(?:[^@/]+@)?([^/\s]+)$/.exec(text);
   return m ? `codecommit:${m[1]}` : null;
 };
+
+// A prefix matches the whole address or a path under it: https://example.com does not match https://example.com.evil/.
+const under = (link, prefix) => link === prefix || (link.startsWith(prefix)
+  && (prefix.endsWith("/") || "/?#".includes(link[prefix.length])));
 
 const matchKeys = (link, project) => {
   const keys = [];
   const key = repoKey(link);
   if (key && project.repos.some((r) => repoKey(r.url) === key)) keys.push(key);
-  for (const prefix of project.prefixes) if (link.startsWith(prefix)) keys.push(`prefix:${prefix}`);
+  for (const prefix of project.prefixes) if (under(link, prefix)) keys.push(`prefix:${prefix}`);
   return keys;
 };
 
@@ -100,7 +108,8 @@ const linksIn = (...texts) => [...new Set(texts.filter(Boolean).flatMap((text) =
 const queueDir = join(home, "queue");
 mkdirSync(queueDir, { recursive: true });
 const db = new DatabaseSync(join(queueDir, "queue.db"));
-db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 10000;");
+db.exec("PRAGMA busy_timeout = 10000;");
+db.exec("PRAGMA journal_mode = WAL;");
 db.exec(`
   CREATE TABLE IF NOT EXISTS items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -124,7 +133,11 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS cursors (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
 `);
 
-if (!db.prepare("PRAGMA table_info(items)").all().some((c) => c.name === "claim")) db.exec("ALTER TABLE items ADD COLUMN claim TEXT");
+// A database from before the claim column. Two processes may both see it missing; the loser's ALTER fails with "duplicate column".
+// Rows that were working before the column existed have no claim, so they come back only when their lease ends.
+if (!db.prepare("PRAGMA table_info(items)").all().some((c) => c.name === "claim")) {
+  try { db.exec("ALTER TABLE items ADD COLUMN claim TEXT"); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
+}
 
 const tx = (work) => {
   db.exec("BEGIN IMMEDIATE");
@@ -150,7 +163,11 @@ class Refusal extends Error {}
 const refuse = (why) => { throw new Refusal(why); };
 const change = (id, work) => {
   try {
-    return tx(() => work(db.prepare("SELECT * FROM items WHERE id = ?").get(id) ?? refuse(`no row ${id}`)));
+    return tx(() => {
+      const r = db.prepare("SELECT * FROM items WHERE id = ?").get(id) ?? refuse(`no row ${id}`);
+      pause("change");
+      return work(r);
+    });
   } catch (e) {
     if (e instanceof Refusal) die(e.message);
     throw e;
@@ -161,6 +178,17 @@ const holds = (r) => {
   const claim = flags.claim ?? refuse("give --claim TOKEN (next printed it)");
   if (r.state !== "working") refuse(`row ${r.id} is ${r.state}, not working. Take it with next first`);
   if (r.claim !== claim) refuse(`row ${r.id} is held under another claim: the lease ended and it was taken again, or the token is wrong`);
+};
+// Test seam: hold the transaction open between its read and its write, so a second caller has to wait for the lock.
+const pause = (where) => { if (process.env.INBOX_PAUSE === where) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600); };
+// Rows whose lease ended go back to new. Called inside a transaction.
+// Returns the ids it put back, so a watcher that never saw them as working still knows they came back.
+const expireLeases = (t) => {
+  const ids = db.prepare("SELECT id FROM items WHERE state = 'working' AND claimed_at < ?").all(t - leaseMs).map((r) => r.id);
+  if (!ids.length) return ids;
+  db.prepare("UPDATE items SET state = 'new', claimed_by = NULL, claimed_at = NULL, claim = NULL WHERE state = 'working' AND claimed_at < ?").run(t - leaseMs);
+  log("lease-expired", { count: ids.length });
+  return ids;
 };
 const row = (id) => db.prepare("SELECT * FROM items WHERE id = ?").get(id) ?? die(`no row ${id}`);
 
@@ -178,18 +206,31 @@ const commands = {
     try { batch = JSON.parse(readFileSync(0, "utf8")); } catch (e) { die(`stdin is not JSON: ${e.message}`); }
     const items = batch.items ?? [];
     if (!Array.isArray(items)) die('"items" must be an array');
+    // Checked before anything is written: one bad item stops the whole batch, and the watcher's cursor stays where it was.
     for (const it of items) {
-      if (!["slack", "github"].includes(it.source) || typeof it.key !== "string" || !it.key
+      if (!it || !["slack", "github"].includes(it.source) || typeof it.key !== "string" || !it.key
           || !["owner", "listed", "other"].includes(it.trust) || typeof it.body !== "string") {
         die(`an item needs source (slack|github), key, trust (owner|listed|other) and body: ${JSON.stringify(it).slice(0, 120)}`);
       }
+      for (const field of ["sender", "title", "url"]) {
+        if (it[field] != null && typeof it[field] !== "string") die(`item ${it.key}: ${field} must be a string`);
+      }
+      if (it.links != null && (!Array.isArray(it.links) || it.links.some((l) => typeof l !== "string"))) die(`item ${it.key}: links must be an array of strings`);
+    }
+    if (batch.cursor != null && (typeof batch.cursor.name !== "string" || !batch.cursor.name
+        || !["string", "number"].includes(typeof batch.cursor.value) || batch.cursor.value === "")) {
+      die('"cursor" needs a name and a value');
+    }
+    const broken = projects.filter((p) => p.error);
+    if (broken.length) {
+      die(`nothing was queued: ${broken.map((p) => `${p.name} (${p.error})`).join("; ")} cannot be read, so a link could be routed to the wrong project. Fix it and run again`);
     }
     const added = [];
     let skipped = 0;
     const t = now();
     try {
       tx(() => {
-        db.prepare("DELETE FROM seen WHERE seen_at < ?").run(t - seenMs);
+        db.prepare("DELETE FROM seen WHERE seen_at < ? AND key NOT IN (SELECT key FROM items)").run(t - seenMs);
         for (const it of items) {
           if (db.prepare("SELECT 1 FROM seen WHERE key = ?").get(it.key)) { skipped++; continue; }
           const links = linksIn(it.body, it.url, ...(it.links ?? []));
@@ -203,8 +244,9 @@ const commands = {
         if (process.env.INBOX_FAIL === "add") throw new Error("injected failure");
         if (batch.cursor) {
           db.prepare("INSERT INTO cursors (name, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
-            .run(String(batch.cursor.name), String(batch.cursor.value), t);
+            .run(batch.cursor.name, String(batch.cursor.value), t);
         }
+        if (process.env.INBOX_FAIL === "cursor") throw new Error("injected failure after the cursor was written");
         if (flags["dry-run"]) throw Object.assign(new Error("dry run"), { dry: true });
       });
     } catch (e) {
@@ -223,11 +265,10 @@ const commands = {
     const target = targetOf();
     const t = now();
     const taken = tx(() => {
-      const expired = db.prepare("UPDATE items SET state = 'new', claimed_by = NULL, claimed_at = NULL, claim = NULL WHERE state = 'working' AND claimed_at < ?")
-        .run(t - leaseMs);
-      if (expired.changes) log("lease-expired", { count: Number(expired.changes) });
+      expireLeases(t);
       const r = db.prepare("SELECT * FROM items WHERE target = ? AND state = 'new' ORDER BY id LIMIT 1").get(target);
       if (!r) return null;
+      pause("next");
       const claim = randomBytes(8).toString("hex");
       db.prepare("UPDATE items SET state = 'working', claimed_by = ?, claimed_at = ?, claim = ? WHERE id = ?").run(process.env.INBOX_WHO ?? "unknown", t, claim, r.id);
       return { ...r, claim };
@@ -298,8 +339,12 @@ const commands = {
   async watch() {
     const target = targetOf();
     const printed = new Set();
+    // A row that was taken and came back (release, or its lease ended) is printed again: it is waiting for someone once more.
     const sweep = () => {
-      for (const r of db.prepare("SELECT id, trust, title FROM items WHERE target = ? AND state = 'new' ORDER BY id").all(target)) {
+      for (const id of tx(() => expireLeases(now()))) printed.delete(id);
+      const waiting = db.prepare("SELECT id, trust, title FROM items WHERE target = ? AND state = 'new' ORDER BY id").all(target);
+      for (const id of printed) if (!waiting.some((r) => r.id === id)) printed.delete(id);
+      for (const r of waiting) {
         if (!printed.has(r.id)) { printed.add(r.id); console.log(`${r.id}\t${r.trust}\t${oneLine(r.title)}`); }
       }
     };
