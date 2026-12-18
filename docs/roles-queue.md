@@ -1,6 +1,6 @@
 # 依頼のキュー（watcher、inbox、PM）の設計
 
-⚠ 設計の下書き。実装済みなのは `inbox`、`repos.mjs` の `## 振り分け`、起動の `start-role.mjs`、`slack-watch`、`roles.md` の PM の手順（実際のセッションでは未確認）。GitHub の watcher（`github-watch`）は作らないことにした（「GitHub の依頼」）。「Human Decision」の未決が残っている。
+⚠ 設計の下書き。実装済みなのは `inbox`、`repos.mjs` の `## 振り分け`、起動の `start-role.mjs`、`slack-watch`、intake（`start-role.mjs intake` と `inbox say` / `answer`）、`roles.md` の pm と intake の手順（実際のセッションでは未確認）。GitHub の watcher（`github-watch`）は作らないことにした（「GitHub の依頼」）。「Human Decision」の未決が残っている。
 
 ## Goal
 
@@ -34,13 +34,15 @@ watcher（自分の監視対象を見る）─▶ 機械的に振り分ける（
 ## 流れ
 
 ```text
-スマホ（Remote Control） ──────────────────────────────────────▶ プロジェクトの PM ─▶ dispatcher ─▶ worker ─▶ reviewer
+スマホから PM に直接（任意） ────────────────────────────────────▶ プロジェクトの PM ─▶ dispatcher ─▶ worker ─▶ reviewer
 Slack  ─▶ [slack-watch]  ─┐                                            ▲  │            └── ここから先は内部で進む
-オーナー ─▶ [intake] ─ say ─┴▶ inbox add ─ 当たる ─▶ キュー（target: プロジェクト）─ inbox ─┘  └─ escalate ─┐
+スマホ ─▶ [intake] ──────┴▶ inbox say/add ─ 当たる ─▶ キュー（target: プロジェクト）─ inbox ─┘  └─ escalate ─┐
                               │                                                                       ▼
                               └─ 当たらない／複数に当たる ─▶ キュー（target: owner）◀───────────────────┘
                                                             └─ オーナーが route ─▶ プロジェクトのキュー
 ```
+
+intake は `inbox say` で積む。`--to` で行き先のプロジェクトを指定でき、そのときはリンクの照合を使わない。
 
 ## Background
 
@@ -102,7 +104,6 @@ Slack  ─▶ [slack-watch]  ─┐                                            �
   - ちょうど 1 プロジェクトに当たったら、そのプロジェクトのキュー（理由 `link:<キー>`）。
   - 2 つ以上に当たったら、オーナーのキュー（理由 `ambiguous`）。
   - どれにも当たらなければ、オーナーのキュー（理由 `no-match`）。
-- GitHub の watcher は、監視するリポジトリがそのままキーになる。
 - リンクを含まない Slack のメッセージは、オーナーのキューに入る。**これが多くなるようなら、チャンネルや送信者で振り分ける行を `## 振り分け` に足す**（Human Decision 10）。
 - オーナーが渡したものは、`inbox route` でプロジェクトのキューに移す。渡し直しもできる。
 
@@ -114,7 +115,7 @@ Slack  ─▶ [slack-watch]  ─┐                                            �
 
   | 表 | 持つもの |
   |---|---|
-  | `items` | `id`、`target`（プロジェクト名 / `owner`）、`source`（`slack` / `github`）、`key`（`UNIQUE`）、`trust`、送信者、タイトル、パーマリンク、取り出したリンクの一覧、理由（振り分けた方法、オーナーに回した理由）、本文、`state`（`new` / `working`）、`claimed_by`、`claimed_at`、`claim`（取った 1 回ごとのトークン）、作成時刻 |
+  | `items` | `id`、`target`（プロジェクト名 / `owner`）、`source`（`slack` / `github` / `owner`）、`key`（`UNIQUE`）、`trust`、送信者、タイトル、パーマリンク、取り出したリンクの一覧、理由（振り分けた方法、オーナーに回した理由）、本文、`state`（`new` / `working`）、`claimed_by`、`claimed_at`、`claim`（取った 1 回ごとのトークン）、作成時刻 |
   | `seen` | 処理済みの `key` と時刻。**キューの行を消しても、キーはここに残る**（取り直しで同じ依頼が戻らないため）。古いものから捨てる |
   | `cursors` | watcher ごとの前回の時刻 |
 
@@ -300,7 +301,7 @@ GitHub の issue、PR、コメントを見張る watcher は作らない。オ�
 
 1. `trust` の分け方（`owner` は本人、`listed` は許可リストの人、`other` はそれ以外）でよいか。
 2. `listed` の人からの依頼を、オーナーの確認なしでタスクにしてよいか。
-3. 依頼してきた人に、完了や質問を Slack・GitHub で返信するか。今は書き込まない（GitHub の返信は、オーナーが PM や intake を通して頼む）。
+3. 依頼してきた人に、完了や質問を Slack・GitHub で返信するか。今は書き込まない。
 4. Slack App の作成とユーザートークン（`search:read`）の発行（オーナーが行う）。
 5. 最初に振り分けるプロジェクトの作業ディレクトリ（AGENTS.md と `## 振り分け` の中身）。
 6. `search.messages` が legacy であることと、近接メッセージが 1 件にまとまる点を受け入れるか。受け入れないなら `assistant.search.context` を調べる（別の issue）。
