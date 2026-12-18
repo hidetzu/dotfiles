@@ -3,7 +3,7 @@
 //   node devhost/roles/selftest.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,9 @@ try {
   git(seed, "push", "--quiet", origin, "trunk");
   const first = git(seed, "rev-parse", "HEAD");
   const list = (file, body) => writeFileSync(join(work, file), body);
-  const run = (file, ...args) => spawnSync(process.execPath, [script(file), ...args], { cwd: work, encoding: "utf8" });
+  const home = join(top, "home");
+  const env = { ...process.env, INBOX_HOME: home };
+  const run = (file, ...args) => spawnSync(process.execPath, [script(file), ...args], { cwd: work, encoding: "utf8", env });
   const get = (...args) => run("checkout.mjs", work, ...args);
   const ok = (name) => console.log(`PASS: ${name}`);
 
@@ -47,6 +49,48 @@ try {
   assert.match(run("start-role.mjs", "pm", "--model", "opus", "--dry-run").stderr, /intake role/);
   assert.ok(!existsSync(join(work, ".roles")));
   ok("the list is read and a dry run writes nothing");
+
+  assert.doesNotMatch(started.stdout, /--settings/);
+  assert.match(started.stderr, /no settings at .*projects\/日本語フォルダ\/pm\.settings\.json, so nothing is approved/);
+  const settings = join(home, "projects", "日本語フォルダ");
+  mkdirSync(settings, { recursive: true });
+  writeFileSync(join(settings, "pm.settings.json"), '{"permissions":{"deny":["Bash(git push --force *)"]}}');
+  const withSettings = run("start-role.mjs", "pm", "--dry-run");
+  assert.equal(withSettings.status, 0, withSettings.stderr);
+  assert.match(withSettings.stdout, /"-n" "日本語フォルダ-pm" "--settings" ".*projects\/日本語フォルダ\/pm\.settings\.json" "You are/);
+  assert.match(run("start-role.mjs", "dispatcher", "--dry-run").stderr, /no settings at .*dispatcher\.settings\.json/);
+  const codex = run("start-role.mjs", "pm", "codex", "--dry-run");
+  assert.doesNotMatch(codex.stdout, /--settings/);
+  assert.match(codex.stderr, /codex does not read/);
+  writeFileSync(join(home, "intake.settings.json"), "{}");
+  assert.match(run("start-role.mjs", "intake", "--dry-run").stdout, /"--model" "sonnet" "--settings" ".*intake\.settings\.json"/);
+  ok("a role's settings file is passed with --settings, and its absence is said");
+
+  for (const broken of ["{not json", "[]", "null"]) {
+    writeFileSync(join(settings, "pm.settings.json"), broken);
+    const refused = run("start-role.mjs", "pm", "--dry-run");
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /pm\.settings\.json is not (JSON|a JSON object)/);
+  }
+  if (process.platform !== "win32") {
+    // A stand-in claude that records its arguments, so a real start is observable and starts nothing.
+    const bin = join(top, "bin"), seen = join(top, "claude-args");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "claude"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${seen}'\n`, { mode: 0o755 });
+    const real = (...args) => spawnSync(process.execPath, [script("start-role.mjs"), ...args],
+      { cwd: work, encoding: "utf8", env: { ...env, PATH: `${bin}:${process.env.PATH}` } });
+    const refused = real("pm");
+    assert.notEqual(refused.status, 0);
+    assert.ok(!existsSync(seen), "claude was started with a broken settings file");
+    assert.ok(!existsSync(join(work, ".roles")));
+    writeFileSync(join(settings, "pm.settings.json"), "{}");
+    const startedReal = real("pm");
+    assert.equal(startedReal.status, 0, startedReal.stderr);
+    assert.match(readFileSync(seen, "utf8"), /^--settings\n.*pm\.settings\.json$/m);
+    rmSync(join(work, ".roles"), { recursive: true, force: true });
+  }
+  assert.match(run("start-role.mjs", "pm", "--project", "..", "--dry-run").stderr, /may not start with a dot/);
+  ok("a settings file that is not a JSON object stops the start before anything is written");
 
   const one = get("worker-1", "app", "--branch", "feat/a");
   assert.equal(one.status, 0, one.stderr);
