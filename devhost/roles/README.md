@@ -109,7 +109,7 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 
 - 雛形の `allow` は空。roles.md のとおり、push とマージは毎回聞く。前もって許可するものは、オーナーが `allow` に足す。
 - 全役に共通の `deny`（4 つの雛形で同じ。selftest が pm のものと突き合わせる）：
-  - force push（フラグが前でも後ろでも、`+` つきの refspec も）
+  - force push（フラグが前でも後ろでも、`+` つきの refspec も）と、`--mirror`・`--prune`（リモートのブランチを消しうる）
   - `git -C`、`--git-dir`、`--work-tree`、`-c` を挟んだ push（この形はほかの規則に当たらないため、まとめて止める。push は clone の中で `git push …` と書く）
   - `main` と `master` への push（`-u` つき、`feat:main` の形も）
   - リモートのブランチの削除（`--delete`、`-d` の形。`:ブランチ` の形は止められない。下を参照）
@@ -127,10 +127,10 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 
 ほかにも当たらない書き方は残る。たとえば、引数なしの `git push` で上流が `main` のとき、別名（`git config alias`）やスクリプトの中から push すること、Bash の中でファイルを書くこと（`echo > file`）。`main` を守る本当の壁は GitHub のブランチ保護で、`deny` はその手前の 1 枚。
 
-確かめたこと（使い捨てのリポジトリとローカルの bare origin、Claude Code 2.1.353、haiku、各 1 回、`dontAsk`）：
+確かめたこと（使い捨てのリポジトリとローカルの bare origin、Claude Code 2.1.353、haiku、各 1 回、`dontAsk`）。`dontAsk` は `allow` にないものをすべて拒むので、測るときは雛形の `deny` に `allow: Bash(git push *)、Bash(git -C *)、Edit(//**)、Read(//**)` を足した。止まったものは `deny` で止まった：
 
 - `--settings` の `allow` は、起動したセッションとサブエージェントの両方に効いた。
-- pm の雛形の `deny` は、次を止めた：`git push origin x --force`、`git push origin x -f`、`git -C <dir> push origin x`、`git push -u origin main`、`git push origin x:main`、作業ディレクトリの `AGENTS.md` と `.claude/` の Edit。対照の `git push origin feat/ok` は通った。
+- pm の雛形の `deny` は、次を止めた：`git push origin x --force`、`git push origin x -f`、`git -C <dir> push origin x`、`git push -u origin main`、`git push origin x:main`。対照の `git push origin feat/ok` は通った。（測ったのは e545967 の雛形。そのあと足した `--mirror`・`--prune` と、`-f*` への書き換えは測っていない）
 - intake の `Edit(//**)` は作業ディレクトリの外のファイルの Edit を止め、pm では同じ Edit が通った。
 - `~/` で始まるパスの `deny` は、Edit を「File is in a directory that is denied by your permission settings.」で止めた。
 - 確かめていない：auto mode で、自動チェックが止める操作を `allow` が通すか。`gh` の規則（本物の GitHub に向くため、使い捨てでは測れない）。
