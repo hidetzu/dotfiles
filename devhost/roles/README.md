@@ -107,7 +107,7 @@ done
 cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 ```
 
-- 雛形の `allow` は空なので、このままではすべて毎回聞く。聞かずに進めてよい操作は、オーナーが `allow` に足す（roles.md の「マージと push」）。足してよいのは作業ブランチの push と draft の PR の作成までで、マージ（`gh pr merge`）は書かない。自動マージのあるリポジトリでは、draft でない PR の枝への push も書かない。roles.md の「必ず止まる」に当たる操作は、`allow` に書いても聞く。force push やデフォルトブランチへの直接の push などは、聞いても使わない。
+- 雛形の `allow` は空なので、このままではすべて毎回聞く。聞かずに進めてよい操作は、オーナーが `allow` に足す（roles.md の「マージと push」）。足してよいのは作業ブランチの push と draft の PR の作成までで、マージ（`gh pr merge`）と `gh pr ready` は書かない。自動マージのあるリポジトリでは、draft でない PR の枝への push も書かない。draft の PR の作成は `Bash(gh pr create --draft *)` と書く（`--draft` が先頭の形だけに当たり、ほかの形は聞くほうに倒れる）。`--draft` のない `Bash(gh pr create *)` や `--draft=false` は、draft でない PR の作成も通すので書かない。この書き方の当たり方は測っていない。roles.md の「必ず止まる」に当たる操作は、`allow` に書いても聞く。force push やデフォルトブランチへの直接の push などは、聞いても使わない。
 - 全役に共通の `deny`（4 つの雛形で同じ。selftest が pm のものと突き合わせる）：
   - force push（フラグが前でも後ろでも、`+` つきの refspec も）と、`--mirror`・`--prune`（リモートのブランチを消しうる）
   - `git -C`、`--git-dir`、`--work-tree`、`-c` を挟んだ push（この形はほかの規則に当たらないため、まとめて止める。push は clone の中で `git push …` と書く）
