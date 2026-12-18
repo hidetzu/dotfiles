@@ -1,0 +1,85 @@
+#!/usr/bin/env node
+// Start one resident role session in this terminal. Open one tab or pane per role.
+//
+//   node ~/.claude/roles/start-role.mjs <pm|dispatcher|reviewer> [claude|codex] [--project NAME] [--dry-run]
+//
+// Run it in the work directory: a folder whose AGENTS.md lists repository URLs.
+// It needs no git repository. Each session starts there and gets its code with checkout.mjs.
+// --project names the sessions, for two work directories with the same name. It is kept in
+// .roles/project, so it is given once. Without it the directory name is used.
+// What each role does is owned by roles.md next to this script. The first prompt only points there.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readRepos, UNSAFE } from "./repos.mjs";
+
+const die = (why) => { process.stderr.write(`start-role: ${why}\n`); process.exit(1); };
+const argv = process.argv.slice(2);
+const usage = "usage: node start-role.mjs <pm|dispatcher|reviewer> [claude|codex] [--project NAME] [--dry-run]";
+const dry = argv.includes("--dry-run");
+const rest = argv.filter((a) => a !== "--dry-run");
+const take = (flag) => {
+  const at = rest.indexOf(flag);
+  if (at < 0) return "";
+  const [, value] = rest.splice(at, 2);
+  return value && !value.startsWith("--") ? value : die(usage);
+};
+const given = take("--project");
+const [role, engine = "claude", ...extra] = rest;
+if (!["pm", "dispatcher", "reviewer"].includes(role) || !["claude", "codex"].includes(engine) || extra.length) {
+  die(usage);
+}
+
+const work = process.cwd();
+let list;
+try { list = readRepos(work); } catch (e) { die(e.message); }
+if (given && given.search(UNSAFE) >= 0) die("--project takes letters, digits, _ . and - only");
+const state = join(work, ".roles");
+const stored = join(state, "project");
+const kept = existsSync(stored) ? readFileSync(stored, "utf8").trim() : "";
+const project = (given || kept || basename(work)).replace(UNSAFE, "-");
+const name = `${project}-${role}`;
+
+// On Windows this goes through cmd.exe, so nothing in it may close the quotes or expand a variable.
+const here = dirname(fileURLToPath(import.meta.url));
+const slash = (path) => path.replaceAll("\\", "/");
+const rules = slash(join(here, "roles.md"));
+const checkout = slash(join(here, "checkout.mjs"));
+const listed = slash(join(work, list.file));
+if (!existsSync(rules)) die(`${rules} is missing. Run make deploy again`);
+if (/["%]/.test(rules + listed + project)) die("a path or the project name holds a quote or a percent sign");
+const peers = `The other sessions are named ${project}-pm, ${project}-dispatcher and ${project}-reviewer.`;
+const prompt = `You are the ${role} session, named ${name}. Read the file ${rules} and act only as that role. ${peers} `
+  + (existsSync(join(work, "AGENTS.md")) ? `Also read and follow ${slash(join(work, "AGENTS.md"))}. ` : "")
+  + `The work directory is ${slash(work)}, its repositories are listed in ${listed}, and the checkout script is ${checkout}. `
+  + (role === "reviewer"
+    ? "Wait until you are asked to review a PR."
+    : "Read your handoff state if there is one, report the current state in three lines, then wait.");
+
+const args = engine === "claude" ? ["-n", name, prompt]
+  : role === "reviewer" ? ["--sandbox", "read-only", prompt]
+  : [prompt];
+
+if (dry) {
+  console.log(`directory: ${work} (repositories: ${list.repos.map((r) => r.name).join(", ")})`);
+  console.log(`command:   ${engine} ${args.map((a) => JSON.stringify(a)).join(" ")}`);
+  process.exit(0);
+}
+
+mkdirSync(join(state, role), { recursive: true });
+writeFileSync(join(state, ".gitignore"), "*\n");
+if (given) writeFileSync(stored, `${given}\n`);
+
+// Started from inside a Claude Code session, the new one would otherwise count as its child.
+const env = { ...process.env };
+for (const key of ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_PROJECT_DIR"]) delete env[key];
+
+const options = { cwd: work, env, stdio: "inherit" };
+// Windows installs may be .cmd shims, which Node only runs through a shell.
+const run = process.platform === "win32"
+  ? spawnSync([engine, ...args.map((a) => `"${a}"`)].join(" "), { ...options, shell: true })
+  : spawnSync(engine, args, options);
+if (run.error) die(`could not start ${engine}: ${run.error.message}`);
+process.exit(run.status ?? 1);

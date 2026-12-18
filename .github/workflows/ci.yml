@@ -84,3 +84,10 @@ jobs:
         run: |
           nvim --headless "+Lazy! sync" +qa
           nvim --headless -c "luafile tests/nvim-smoke.lua"
+
+  # 役ごとのセッション起動の自己テスト（node と git だけで動く。本物の claude / codex には繋がない）
+  roles-selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: node devhost/roles/selftest.mjs
