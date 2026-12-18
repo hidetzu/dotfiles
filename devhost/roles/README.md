@@ -125,9 +125,9 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 - `git push origin :ブランチ`（空の src での削除）は止められない。`Bash(git push * :*)` は当たらなかった（末尾の `:*` が、古い書き方の前方一致と読まれるためと推す。確かめていない）。
 - 起動した作業ディレクトリの `AGENTS.md`、`CLAUDE.md`、`.claude/` は守っていない。`Edit(./AGENTS.md)` は下の階層の `sub/AGENTS.md` まで止めた。作業ディレクトリの下にはワーカーの clone があり、clone の中の `AGENTS.md` を直せなくなるため外した。セッションがこれらを書き換えて、次の起動の許可を広げる道は残っている。作業ディレクトリの絶対パスで書けば当てられるので、`start-role` が起動のたびに足す形を別に考える。
 
-- roles.md の「必ず止まる」のうち、決まりのファイルを変える PR のマージを止めるのは、pm が変更ファイルの一覧を確かめることだけ。`allow` に書かれた `gh pr merge` は、中身にかかわらず Claude Code では止まらない。決まりであって、壁ではない。
-
 ほかにも当たらない書き方は残る。たとえば、引数なしの `git push` で上流が `main` のとき、別名（`git config alias`）やスクリプトの中から push すること、Bash の中でファイルを書くこと（`echo > file`）。`main` を守る本当の壁は GitHub のブランチ保護で、`deny` はその手前の 1 枚。
+
+roles.md の「必ず止まる」のうち、決まりのファイルを変える PR のマージを止めるのは、pm が変更ファイルの一覧を確かめることだけ。`allow` に書かれた `gh pr merge` は、中身にかかわらず Claude Code では止まらない。決まりであって、壁ではない。
 
 確かめたこと（使い捨てのリポジトリとローカルの bare origin、Claude Code 2.1.353、haiku、各 1 回、`dontAsk`）。`dontAsk` は `allow` にないものをすべて拒むので、測るときは雛形の `deny` に `allow: Bash(git push *)、Bash(git -C *)、Edit(//**)、Read(//**)` を足した。止まったものは `deny` で止まった：
 
