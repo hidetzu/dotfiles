@@ -1,9 +1,14 @@
 #!/usr/bin/env node
 // Start one resident role session in this terminal. Open one tab or pane per role.
 //
-//   node ~/.claude/roles/start-role.mjs <pm|dispatcher|reviewer> [claude|codex] [--project NAME] [--dry-run]
+//   node ~/.claude/roles/start-role.mjs <pm|dispatcher|reviewer> [claude|codex] [--project NAME] [--remote] [--dry-run]
+//   node ~/.claude/roles/start-role.mjs intake [--model NAME] [--remote] [--dry-run]
 //
-// Run it in the work directory: a folder whose AGENTS.md lists repository URLs.
+// intake is the one session the owner talks to (from the phone, through Remote Control). It belongs to no project,
+// runs on a lighter model (sonnet unless --model says otherwise), and only queues what the owner says, through inbox.mjs.
+// --remote starts the session with Remote Control on, named after the session. Not yet tried against a real claude.
+//
+// The other roles: run it in the work directory, a folder whose AGENTS.md lists repository URLs.
 // It needs no git repository. Each session starts there and gets its code with checkout.mjs.
 // --project names the sessions, for two work directories with the same name. It is kept in
 // .roles/project, so it is given once. Without it the directory name is used.
@@ -16,9 +21,11 @@ import { projectName, readRepos, UNSAFE } from "./repos.mjs";
 
 const die = (why) => { process.stderr.write(`start-role: ${why}\n`); process.exit(1); };
 const argv = process.argv.slice(2);
-const usage = "usage: node start-role.mjs <pm|dispatcher|reviewer> [claude|codex] [--project NAME] [--dry-run]";
+const usage = "usage: node start-role.mjs <pm|dispatcher|reviewer> [claude|codex] [--project NAME] [--remote] [--dry-run]\n"
+  + "       node start-role.mjs intake [--model NAME] [--remote] [--dry-run]";
 const dry = argv.includes("--dry-run");
-const rest = argv.filter((a) => a !== "--dry-run");
+const remote = argv.includes("--remote");
+const rest = argv.filter((a) => a !== "--dry-run" && a !== "--remote");
 const take = (flag) => {
   const at = rest.indexOf(flag);
   if (at < 0) return "";
@@ -26,12 +33,44 @@ const take = (flag) => {
   return value && !value.startsWith("--") ? value : die(usage);
 };
 const given = take("--project");
+const model = take("--model");
 const [role, engine = "claude", ...extra] = rest;
-if (!["pm", "dispatcher", "reviewer"].includes(role) || !["claude", "codex"].includes(engine) || extra.length) {
+if (!["pm", "dispatcher", "reviewer", "intake"].includes(role) || !["claude", "codex"].includes(engine) || extra.length) {
   die(usage);
 }
+if ((role === "intake" || remote || model) && engine !== "claude") die("--remote, --model and the intake role need claude");
+if (model && role !== "intake") die("--model is for the intake role");
+if (role === "intake" && given) die("the intake role belongs to no project, so it takes no --project");
 
 const work = process.cwd();
+const here = dirname(fileURLToPath(import.meta.url));
+const slash = (path) => path.replaceAll("\\", "/");
+const withRemote = (name) => (remote ? ["--remote-control", name] : []);
+
+if (role === "intake") {
+  const rules = slash(join(here, "roles.md"));
+  const inbox = slash(join(here, "inbox.mjs"));
+  if (!existsSync(rules)) die(`${rules} is missing. Run make deploy again`);
+  if (/["%]/.test(rules + inbox)) die("a path holds a quote or a percent sign");
+  const prompt = `You are the intake session, named intake. Read the file ${rules} and act only as that role (its intake section). `
+    + `The request queue tool is ${inbox}; run it with node. Run its projects command to see the projects. Then wait for the owner.`;
+  const args = ["-n", "intake", "--model", model || "sonnet", ...withRemote("intake"), prompt];
+  if (dry) {
+    console.log(`directory: ${work} (the intake session belongs to no project)`);
+    console.log(`command:   claude ${args.map((a) => JSON.stringify(a)).join(" ")}`);
+    process.exit(0);
+  }
+  const intakeEnv = { ...process.env };
+  for (const key of ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_PROJECT_DIR"]) delete intakeEnv[key];
+  const intakeOptions = { cwd: work, env: intakeEnv, stdio: "inherit" };
+  const started = process.platform === "win32"
+    ? spawnSync(["claude", ...args.map((a) => `"${a}"`)].join(" "), { ...intakeOptions, shell: true })
+    : spawnSync("claude", args, intakeOptions);
+  if (started.error) die(`could not start claude: ${started.error.message}`);
+  process.exit(started.status ?? 1);
+}
+
 let list;
 try { list = readRepos(work); } catch (e) { die(e.message); }
 if (given && given.search(UNSAFE) >= 0) die("--project takes letters, digits, _ . and - only");
@@ -41,8 +80,6 @@ const project = projectName(work, given);
 const name = `${project}-${role}`;
 
 // On Windows this goes through cmd.exe, so nothing in it may close the quotes or expand a variable.
-const here = dirname(fileURLToPath(import.meta.url));
-const slash = (path) => path.replaceAll("\\", "/");
 const rules = slash(join(here, "roles.md"));
 const checkout = slash(join(here, "checkout.mjs"));
 const listed = slash(join(work, list.file));
@@ -57,7 +94,7 @@ const prompt = `You are the ${role} session, named ${name}. Read the file ${rule
     : "Read your handoff state if there is one, report the current state in three lines, then wait."
       + (role === "pm" ? ` The request queue tool is ${slash(join(here, "inbox.mjs"))}; run it with node and follow the queue section of roles.md.` : ""));
 
-const args = engine === "claude" ? ["-n", name, prompt]
+const args = engine === "claude" ? ["-n", name, ...withRemote(name), prompt]
   : role === "reviewer" ? ["--sandbox", "read-only", prompt]
   : [prompt];
 

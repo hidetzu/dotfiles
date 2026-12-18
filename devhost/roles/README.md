@@ -32,6 +32,7 @@ Slack / GitHub ─▶ watcher ─▶ inbox ─▶ プロジェクトの PM ─�
 |---|---|
 | `start-role.mjs`、`checkout.mjs`、`repos.mjs` | 使える（`pm`、`dispatcher`、`reviewer`） |
 | `inbox.mjs`（キュー） | 使える。自己テストあり |
+| `intake`（オーナーとの窓口。スマホはここにつなぐ） | 起動と `roles.md` の手順を書いた。実際のセッションと `--model sonnet`、`--remote-control` は未確認 |
 | `slack-watch.mjs` | 使える。自己テストは手元の代わりの Slack で行い、本物の Slack では未確認 |
 | `github-watch` | まだない。`inbox add` に JSON を渡せば、手で積める |
 | PM が `inbox` を使う決め（`roles.md` の「依頼のキュー」） | 書いた。実際の PM のセッションでは未確認 |
@@ -72,7 +73,16 @@ node ~/.claude/roles/start-role.mjs dispatcher
 node ~/.claude/roles/start-role.mjs reviewer          # Codex なら reviewer codex
 ```
 
+オーナーとの窓口（intake）は、どのプロジェクトにも属さないので、作業ディレクトリでなくてよい。スマホ（Remote Control）はここにつなぐ。
+
+```sh
+node ~/.claude/roles/start-role.mjs intake --remote   # 軽いモデル（既定は sonnet）で、Remote Control つきで起動
+node ~/.claude/roles/start-role.mjs intake --model opus
+```
+
 - `--dry-run`：何も作らず、起動する形だけを出す。
+- `--remote`：Claude Code を Remote Control つき（セッション名と同じ名前）で起動する。実機では未確認。
+- `--model NAME`：intake のモデル。省くと `sonnet`。エイリアスが通るかは実機では未確認。
 - `--project NAME`：セッション名の頭を決める。フォルダ名が同じ案件があるときに使う。一度指定すれば `.roles/project` に残る。
 - コードは役とワーカーごとに `.roles/<名前>/<リポジトリ>` に clone する。自動では消さない。
 
@@ -94,6 +104,9 @@ node ~/.claude/roles/start-role.mjs reviewer          # Codex なら reviewer co
 |---|---|---|
 | `inbox add [--dry-run]` | watcher | stdin の `{"items": [...], "cursor": {"name", "value"}}` を、1 つのトランザクションで振り分けて積む |
 | `inbox cursor <name>` | watcher | 前回どこまで取ったかを出す |
+| `inbox say [--to PROJECT] [--title 題]` | intake | stdin のオーナーの言葉を、`trust: owner` の行として積む。`--to` を省くとリンクで決まる。`--to` を指定できるのはオーナーの言葉だけで、`config.json` の `projects` にある名前に限る |
+| `inbox answer <id> --claim TOKEN` | intake | stdin のオーナーの答えを、オーナーのキューの行が来たプロジェクトに戻す。その行は消える。どこからも来ていない行には使えない |
+| `inbox projects` | intake | プロジェクト名、作業ディレクトリ、リポジトリを出す |
 | `inbox next [--target T]` | PM、オーナー | 一番古い `new` を `working` にして 1 件を出す。`claim:` の行にトークンが付く。なければ何も出さない |
 | `inbox done <id> --claim TOKEN` | PM | `working` の行をキューから消す。重複を防ぐキーは `seen` に残る |
 | `inbox release <id> --claim TOKEN` | PM | `working` を `new` に戻す |

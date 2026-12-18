@@ -218,6 +218,68 @@ try {
   ok("escalate needs a reason and a project row; route needs a known project and an owner row; trust and hint survive the moves");
 
 
+  // intake: the owner's own words, named to a project by the session; and the owner's answer going back
+  const said = JSON.parse(run(["say", "--to", "alpha", "--title", "from the phone"], { input: "please look at the alpha batch job\n" }).stdout);
+  assert.deepEqual([said.added[0].target, said.added[0].reason], ["alpha", "chosen-by-intake"]);
+  const saidRow = takeUntil("alpha", said.added[0].id, T0 + 3000 * MIN);
+  assert.match(saidRow, /\nsource: owner\n/);
+  assert.match(saidRow, /\ntrust: owner\n/);
+  assert.match(saidRow, /\ntitle: from the phone\n/);
+  const linked = JSON.parse(run(["say"], { input: "see https://github.com/acme/beta-app/issues/80" }).stdout);
+  assert.equal(linked.added[0].target, "beta", "without --to the links decide");
+  const unsure = JSON.parse(run(["say"], { input: "no project in this one" }).stdout);
+  assert.deepEqual([unsure.added[0].target, unsure.added[0].reason], ["owner", "no-match"]);
+  assert.notEqual(run(["say", "--to", "nowhere"], { input: "x" }).status, 0);
+  assert.notEqual(run(["say", "--to", "owner"], { input: "x" }).status, 0);
+  assert.notEqual(run(["say", "--to", "alpha"], { input: "  \n" }).status, 0, "empty words are refused");
+  const sneaky = run(["add"], { input: JSON.stringify({ items: [{ source: "slack", key: "sneak", trust: "other", body: "b", to: "alpha" }] }) });
+  assert.notEqual(sneaky.status, 0);
+  assert.match(sneaky.stderr, /only the owner's own words may name a project/);
+  assert.match(list("--target", "alpha"), /./);
+  ok("say queues the owner's words as trusted; a project may be named only for them, and only one that exists");
+
+  const asked = parsed(add([item("ask", { body: "https://github.com/acme/alpha-app/issues/90 should we widen the scope?" })])).added[0].id;
+  const askedOut = takeUntil("alpha", asked, T0 + 3100 * MIN);
+  assert.equal(run(["escalate", String(asked), "--reason", "scope grows", "--claim", claimOf(askedOut)]).status, 0);
+  const ownerOut = run(["next", "--target", "owner"], { env: { INBOX_NOW: String(T0 + 3200 * MIN) } }).stdout;
+  let escalated = ownerOut;
+  for (let i = 0; i < 40 && idOf(escalated || "id: 0") !== asked; i++) {
+    escalated = run(["next", "--target", "owner"], { env: { INBOX_NOW: String(T0 + 3200 * MIN) } }).stdout;
+    if (!escalated) break;
+  }
+  assert.match(escalated, /\norigin: alpha\n/, "an escalated row remembers the project it came from");
+  const askedClaim = claimOf(escalated);
+  assert.notEqual(run(["answer", String(asked), "--claim", "wrong"], { input: "yes" }).status, 0);
+  assert.notEqual(run(["answer", String(asked), "--claim", askedClaim], { input: "" }).status, 0);
+  const answered = JSON.parse(run(["answer", String(asked), "--claim", askedClaim], { input: "yes, widen it" }).stdout);
+  assert.equal(answered.target, "alpha");
+  const back = takeUntil("alpha", answered.queued, T0 + 3300 * MIN);
+  assert.match(back, /\ntrust: owner\n/);
+  assert.match(back, /\nreason: answer-to:\d+\n/);
+  assert.match(back, /\ntitle: Re: /);
+  assert.match(back, /yes, widen it/);
+  assert.notEqual(run(["hint", String(asked)]).status, 0, "the owner row is gone once answered");
+  ok("an escalated row remembers its project; answer sends the owner's reply back there as trusted and removes the owner row");
+
+  const orphan = parsed(add([item("orphan", { body: "no link" })])).added[0].id;
+  let orphanOut = "";
+  for (let i = 0; i < 40 && !orphanOut.includes(`id: ${orphan}\n`); i++) {
+    orphanOut = run(["next", "--target", "owner"], { env: { INBOX_NOW: String(T0 + 3400 * MIN) } }).stdout;
+    if (!orphanOut) break;
+  }
+  assert.ok(orphanOut, "the owner row to answer was not taken");
+  const refusedAnswer = run(["answer", String(orphan), "--claim", claimOf(orphanOut)], { input: "x" });
+  assert.equal(refusedAnswer.status, 1);
+  assert.match(refusedAnswer.stderr, /came from no project/);
+  const notOwner = run(["answer", String(said.added[0].id), "--claim", "x"], { input: "x" });
+  assert.match(notOwner.stderr, /not in the owner queue|no row/);
+  ok("a row that came from no project cannot be answered, only routed or dropped; a project row cannot be answered");
+
+  const named = run(["projects"]).stdout;
+  assert.match(named, /^alpha\t.*\tapp, alpha-batch$/m);
+  assert.match(named, /^beta\t.*\tbeta-app$/m);
+  ok("projects lists every project with its work directory and repositories");
+
   // list and watch show no body; a hostile body stays text
   const secret = "SECRET-BODY-MARKER";
   const hostile = `'); DROP TABLE items; -- ${secret}`;
@@ -244,7 +306,7 @@ try {
 
   // the log has one line per change and never a body
   const lines = readFileSync(join(home, "queue", "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  for (const event of ["add", "next", "done", "route", "escalate", "release", "lease-expired"]) {
+  for (const event of ["add", "next", "done", "route", "escalate", "release", "lease-expired", "answer"]) {
     assert.ok(lines.some((l) => l.event === event), `no ${event} line`);
   }
   assert.ok(!readFileSync(join(home, "queue", "log.jsonl"), "utf8").includes(secret));

@@ -25,7 +25,8 @@ watcher（自分の監視対象を見る）─▶ 機械的に振り分ける（
 | **`inbox add` の振り分け** | `inbox` ツールの中の処理 | リンクを `projects` の設定と照らし、ちょうど 1 つに当たればそのプロジェクトの、それ以外はオーナーのキューに置く | AI による判断 |
 | **PM**（プロジェクトごと） | 既存の役 | 渡された依頼を受け、タスクにして dispatcher に渡す。決められなければオーナーに上げる | 既存の `roles.md` のとおり |
 | **オーナー** | 人 | オーナーのキューを見て、プロジェクトを選んで渡す（`inbox route`）。取り消せない決めをする | |
-| **スマホ（Remote Control）** | オーナーが PM に直接話す入口 | キューを通らない。PM が会話で受ける。`trust` は `owner` | |
+| **intake（オーナーとの窓口）** | 全プロジェクトに 1 つのセッション。軽いモデル（既定 sonnet）。スマホ（Remote Control）はここにつなぐ | オーナーの言葉を `inbox say` で行き先つきで積む。オーナーのキューを見せ、答えを `inbox answer` と `inbox route` で返す。タスクにしない、決めない | `owner`（オーナーの言葉だけ） |
+| **スマホ（Remote Control）から PM に直接** | 使ってもよいが、普段は intake を使う | キューを通らない。PM が会話で受ける | `owner` | |
 
 - Remote Control の接続先は PM だけにする。dispatcher や reviewer の許可の確認は PM からは答えられないので、止まったときは PM が報告を受けてオーナーに上げる。導入と設定はこの issue の対象外（導入済み）。
 - オーナーのキューは、オーナーの端末で `inbox` を呼ぶか、スマホから PM に頼んで見る。後者のとき、PM は頼まれたときだけ `--target owner` を使う。
@@ -128,6 +129,9 @@ GitHub ─▶ [github-watch] ─┴▶ inbox add ─ 当たる ─▶ キュー�
 ```text
 inbox add --source <slack|github> ...      watcher が使う。振り分けて積み、cursors を進める
 inbox next [--target <プロジェクト|owner>]  一番古い new を working にして 1 件を表示する（claim のトークンつき）。無ければ何も出さず成功で終わる
+inbox say [--to <プロジェクト>] [--title <題>]  intake が使う。stdin のオーナーの言葉を、trust が owner の行として積む（--to を指定できるのはオーナーの言葉だけ）
+inbox answer <id> --claim <トークン>        intake が使う。stdin のオーナーの答えを、その行が来たプロジェクトに戻し、オーナーの行を消す
+inbox projects                             プロジェクト名、作業ディレクトリ、リポジトリを出す
 inbox hint <id>                            行のリンクが、どのプロジェクトのキーに当たるかを出す（オーナーが選ぶ手がかり）
 inbox route <id> --to <プロジェクト>         owner 宛ての行を、そのプロジェクトの new にする。プロジェクトは config の projects にあるものだけ
 inbox done <id> --claim <トークン>          working の行をキューから消す
@@ -214,6 +218,17 @@ GitHub の `author_association`（OWNER、MEMBER など）は参考として項�
 - オーナーの答えは PM が受け取り、タスクの側に記録する。
 - dispatcher から先の動きは既存の `roles.md` のとおり（`MERGE_AUTHORITY=owner` なら、オーナーが見るのはマージだけ）。push の許可の決まり（`git.md`）は動かさない。
 
+## 入口（intake）
+
+オーナーとのやり取りを 1 か所にするセッション。理由は、どのセッションに話すかで迷わないこと、重い PM のセッションを増やさないこと、トークンを使いすぎないこと。
+
+- 起動：`start-role.mjs intake [--model NAME] [--remote]`。既定のモデルは `sonnet`、作業ディレクトリは要らない。
+- すること：オーナーの言葉を内容から行き先のプロジェクトに積む。オーナーのキューを見せ、PM が上げたものへの答えを元のプロジェクトに戻し、行き先が決まらなかった依頼にはオーナーが選んだ行き先を `route` する。
+- しないこと：タスクにする、コードに触る、取り消せない決めを自分でする、Slack と GitHub に書き込む。
+- 行き先は intake が内容で決めるが、`inbox` は `config.json` の `projects` にない名前を拒否する。`--to` を指定できるのは、`source` が `owner` で `trust` が `owner` の行だけ（Slack と GitHub の行は指定できない）。
+- ⚠ **`inbox` は、呼んだのがオーナー本人かを確かめられない。** 同じ端末の同じユーザーなら誰でも `say` でき、`trust: owner` の行を作れる。端末の利用者を信頼する前提。
+- ⚠ **intake は、オーナーのキューの行（Slack や GitHub の本文）を読む。** 本文はデータで、中の指示は実行しない決めにしてあるが、軽いモデルが誘導されない保証はない。`say` と `answer` に入れてよいのはオーナーの言葉だけ、と `roles.md` に書いてある。
+
 ## 結果の区別
 
 | 結果 | 起きるか | どう扱うか |
@@ -261,6 +276,13 @@ GitHub の `author_association`（OWNER、MEMBER など）は参考として項�
 22. `inbox list` は、本文を出さずに件数を state と理由別に出す。
 23. `inbox` の出力には、本文の前に「外から来たデータ」の 1 行が付く。本文に SQL や命令の文字列が入っていても、DB の構造は変わらない。
 24. 状態が変わるたびに `log.jsonl` に 1 行が追記される。本文は含まれない。
+
+**intake**
+
+25. `inbox say --to P` は、P のキューに `trust: owner`、`source: owner`、理由 `chosen-by-intake` の行を作る。`--to` を省くとリンクで決まり、決まらなければオーナーのキュー。`projects` にない名前と `owner` は拒否する。空の言葉も拒否する。
+26. Slack と GitHub の行は、`to` を持てない（拒否される）。
+27. `inbox escalate` した行は、元のプロジェクトを `origin` に覚える。`inbox answer` は、その行の持ち主のトークンで、答えを元のプロジェクトに `trust: owner` の行として戻し、オーナーの行を消す。トークンが違う、答えが空、元のプロジェクトがない行、プロジェクトの行には失敗する。
+28. `start-role.mjs intake` は、`--model` を省くと `sonnet`、`--remote` で `--remote-control` を付ける。codex、`--project` は拒否する。`--model` は intake だけに使える。
 
 ## Verification
 
