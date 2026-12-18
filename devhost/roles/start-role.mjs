@@ -9,10 +9,10 @@
 // .roles/project, so it is given once. Without it the directory name is used.
 // What each role does is owned by roles.md next to this script. The first prompt only points there.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readRepos, UNSAFE } from "./repos.mjs";
+import { projectName, readRepos, UNSAFE } from "./repos.mjs";
 
 const die = (why) => { process.stderr.write(`start-role: ${why}\n`); process.exit(1); };
 const argv = process.argv.slice(2);
@@ -37,8 +37,7 @@ try { list = readRepos(work); } catch (e) { die(e.message); }
 if (given && given.search(UNSAFE) >= 0) die("--project takes letters, digits, _ . and - only");
 const state = join(work, ".roles");
 const stored = join(state, "project");
-const kept = existsSync(stored) ? readFileSync(stored, "utf8").trim() : "";
-const project = (given || kept || basename(work)).replace(UNSAFE, "-");
+const project = projectName(work, given);
 const name = `${project}-${role}`;
 
 // On Windows this goes through cmd.exe, so nothing in it may close the quotes or expand a variable.

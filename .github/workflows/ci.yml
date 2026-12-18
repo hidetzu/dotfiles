@@ -85,9 +85,14 @@ jobs:
           nvim --headless "+Lazy! sync" +qa
           nvim --headless -c "luafile tests/nvim-smoke.lua"
 
-  # 役ごとのセッション起動の自己テスト（node と git だけで動く。本物の claude / codex には繋がない）
+  # 役ごとのセッション起動とキューの自己テスト（node と git だけで動く。本物の claude / codex / Slack / GitHub には繋がない）
+  # inbox は node:sqlite を使うので、版を決めて入れる
   roles-selftest:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
       - run: node devhost/roles/selftest.mjs
+      - run: node devhost/roles/inbox-selftest.mjs

@@ -1,6 +1,6 @@
 // The repository list of a work directory. The one place that reads it.
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 // Letters and digits of any script, plus _ . -
 export const UNSAFE = /[^\p{L}\p{M}\p{N}_.-]/gu;
@@ -38,4 +38,28 @@ export const readRepos = (dir) => {
     throw new Error("AGENTS.md and CLAUDE.md list different repositories");
   }
   return lists[0];
+};
+
+// The name of a work directory: --project as saved in .roles/project, else the folder name.
+// start-role.mjs and inbox.mjs must agree on it, so it is written once, here.
+export const projectName = (work, given = "") => {
+  const stored = join(work, ".roles", "project");
+  const kept = existsSync(stored) ? readFileSync(stored, "utf8").trim() : "";
+  return (given || kept || basename(work)).replace(UNSAFE, "-");
+};
+
+// "## 振り分け" lists URL prefixes that send a message to this work directory (a spreadsheet, a project page).
+const ROUTING = /^##\s+(振り分け|Routing)\s*$/;
+export const readRouting = (dir, file) => {
+  const found = [];
+  let inside = false;
+  for (const line of readFileSync(join(dir, file), "utf8").split(/\r?\n/)) {
+    if (/^##?\s/.test(line)) inside = ROUTING.test(line);
+    else if (inside && /^\s*[-*]\s/.test(line)) {
+      const prefix = line.replace(/^\s*[-*]\s+/, "").trim().replace(/^<|>$/g, "");
+      if (!/^https?:\/\/\S+$/.test(prefix)) throw new Error(`cannot read this routing line: ${line.trim()}`);
+      found.push(prefix);
+    }
+  }
+  return found;
 };

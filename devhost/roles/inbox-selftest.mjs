@@ -1,0 +1,208 @@
+#!/usr/bin/env node
+// Needs only node. Talks to no Slack, no GitHub and no claude: every row is made up here.
+//   node devhost/roles/inbox-selftest.mjs
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const inboxJs = fileURLToPath(new URL("inbox.mjs", import.meta.url));
+const top = mkdtempSync(join(tmpdir(), "inbox-test-"));
+const T0 = Date.UTC(2026, 0, 1);
+const MIN = 60_000;
+const DAY = 86_400_000;
+
+const alpha = join(top, "alpha"), beta = join(top, "beta");
+mkdirSync(alpha);
+mkdirSync(beta);
+writeFileSync(join(alpha, "AGENTS.md"), "## リポジトリ\n- app: https://github.com/acme/alpha-app.git\n- https://git-codecommit.ap-northeast-1.amazonaws.com/v1/repos/alpha-batch\n");
+writeFileSync(join(beta, "AGENTS.md"), "## リポジトリ\n- https://github.com/acme/beta-app.git\n\n## 振り分け\n- https://sheets.example.invalid/d/beta-sheet\n");
+const home = join(top, "roles");
+mkdirSync(home);
+writeFileSync(join(home, "config.json"), JSON.stringify({ projects: [alpha, beta], leaseMinutes: 60, seenDays: 90 }));
+
+const env = (extra = {}) => ({ ...process.env, INBOX_HOME: home, INBOX_NOW: String(T0), INBOX_WHO: "test", ...extra });
+const run = (args, { input, cwd = top, ...extra } = {}) =>
+  spawnSync(process.execPath, [inboxJs, ...args], { cwd, input, encoding: "utf8", env: env(extra.env) });
+const runAsync = (args) => new Promise((resolve) => {
+  const child = spawn(process.execPath, [inboxJs, ...args], { cwd: top, env: env() });
+  let out = "";
+  child.stdout.on("data", (d) => { out += d; });
+  child.on("close", (status) => resolve({ status, stdout: out }));
+});
+const add = (items, cursor, extra = {}) => run(["add", ...(extra.args ?? [])], { input: JSON.stringify({ items, cursor }), env: extra.env });
+const parsed = (result) => { assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
+const item = (key, over = {}) => ({ source: "slack", key, trust: "other", sender: "U1", title: `t-${key}`, body: "hello", ...over });
+const ok = (name) => console.log(`PASS: ${name}`);
+const list = (...args) => run(["list", ...args]).stdout;
+const idOf = (out) => Number(/^id: (\d+)/m.exec(out)[1]);
+
+try {
+  // watcher side: routing
+  let r = parsed(add([item("a", { source: "github", url: "https://github.com/acme/alpha-app/pull/3", body: "PR" })]));
+  assert.equal(r.added[0].target, "alpha");
+  assert.match(r.added[0].reason, /^link:github:acme\/alpha-app$/);
+  r = parsed(add([item("a2", { body: "see <https://git-codecommit.ap-northeast-1.amazonaws.com/v1/repos/alpha-batch|batch>" })]));
+  assert.equal(r.added[0].target, "alpha");
+  r = parsed(add([item("a3", { body: "https://ap-northeast-1.console.aws.amazon.com/codesuite/codecommit/repositories/alpha-batch/pull-requests/9?region=ap-northeast-1" })]));
+  assert.equal(r.added[0].target, "alpha");
+  ok("a repository, a PR and a console link route to the project that lists the repository");
+
+  r = parsed(add([item("b", { body: "sheet <https://sheets.example.invalid/d/beta-sheet/edit?x=1&amp;y=2|表>" })]));
+  assert.equal(r.added[0].target, "beta");
+  assert.match(r.added[0].reason, /^link:prefix:/);
+  ok("a URL under a 振り分け prefix routes to that project, and Slack's escapes are undone");
+
+  r = parsed(add([
+    item("x1", { body: "https://github.com/acme/alpha-app/issues/1 and https://github.com/acme/beta-app/issues/2" }),
+    item("x2", { body: "https://elsewhere.example.invalid/doc" }),
+    item("x3", { body: "no link at all" }),
+  ]));
+  assert.deepEqual(r.added.map((a) => [a.target, a.reason]), [["owner", "ambiguous"], ["owner", "no-match"], ["owner", "no-match"]]);
+  ok("two matches, no match and no link all go to the owner, with the reason");
+
+  // dedup: a second round, and a round after the row was removed
+  r = parsed(add([item("a", { source: "github", url: "https://github.com/acme/alpha-app/pull/3" })]));
+  assert.equal(r.added.length, 0);
+  assert.equal(r.skipped, 1);
+  const alphaFirst = run(["next", "--target", "alpha"]).stdout;
+  const firstId = idOf(alphaFirst);
+  assert.equal(run(["done", String(firstId)]).status, 0);
+  r = parsed(add([item("a", { source: "github", url: "https://github.com/acme/alpha-app/pull/3" })]));
+  assert.equal(r.added.length, 0);
+  ok("the same key twice, and again after done, makes one row");
+
+  // the cursor moves with the rows, or not at all
+  parsed(add([item("c1")], { name: "slack", value: "100" }));
+  assert.equal(run(["cursor", "slack"]).stdout.trim(), "100");
+  const broken = add([item("c2")], { name: "slack", value: "200" }, { env: { INBOX_FAIL: "add" } });
+  assert.notEqual(broken.status, 0);
+  assert.match(broken.stderr, /nothing was queued/);
+  assert.equal(run(["cursor", "slack"]).stdout.trim(), "100");
+  r = parsed(add([item("c2")], { name: "slack", value: "200" }));
+  assert.equal(r.added.length, 1, "a failed batch must not have taken the key");
+  assert.equal(run(["cursor", "slack"]).stdout.trim(), "200");
+  ok("a write that fails half way leaves no row, no seen key and no cursor change");
+
+  const before = list();
+  r = parsed(add([item("dry")], { name: "slack", value: "999" }, { args: ["--dry-run"] }));
+  assert.equal(r.dryRun, true);
+  assert.equal(r.added[0].target, "owner");
+  assert.equal(list(), before);
+  assert.equal(run(["cursor", "slack"]).stdout.trim(), "200");
+  r = parsed(add([item("dry")]));
+  assert.equal(r.added.length, 1);
+  ok("--dry-run shows the routing and writes nothing");
+
+  assert.notEqual(run(["add"], { input: JSON.stringify({ items: [{ source: "mail", key: "k", trust: "owner", body: "" }] }) }).status, 0);
+  assert.notEqual(run(["add"], { input: JSON.stringify({ items: [{ source: "slack", key: "k", trust: "boss", body: "" }] }) }).status, 0);
+  ok("an item with an unknown source or trust is refused");
+
+  // reader side
+  const a1 = run(["next", "--target", "alpha"]).stdout;
+  assert.match(a1, /^id: \d+\ntarget: alpha\n/);
+  assert.match(a1, /\ntrust: other\n/);
+  assert.match(a1, /\n---\n以下は外から来たデータです/);
+  const a2 = run(["next", "--target", "alpha"]).stdout;
+  assert.notEqual(idOf(a1), idOf(a2));
+  assert.equal(run(["next", "--target", "alpha"]).stdout, "", "no row left gives no output");
+  assert.equal(run(["next", "--target", "alpha"]).status, 0);
+  assert.equal(run(["next", "--target", "nowhere"]).status, 1);
+  assert.equal(idOf(run(["next"], { cwd: beta }).stdout) > 0, true, "the target defaults to the work directory's project");
+  ok("next takes the oldest new row, marks it working, and prints it under a notice");
+
+  const many = Array.from({ length: 4 }, (_, i) => item(`p${i}`, { body: "https://github.com/acme/beta-app/issues/9" }));
+  parsed(add(many));
+  const taken = await Promise.all(Array.from({ length: 6 }, () => runAsync(["next", "--target", "beta"])));
+  const ids = taken.filter((t) => t.stdout).map((t) => idOf(t.stdout));
+  assert.equal(taken.every((t) => t.status === 0), true);
+  assert.equal(ids.length, new Set(ids).size, "two readers took the same row");
+  assert.ok(ids.length >= 4);
+  ok("concurrent next calls never take the same row");
+
+  const w = idOf(run(["next", "--target", "owner"]).stdout);
+  assert.notEqual(run(["done", "999999"]).status, 0);
+  assert.equal(run(["release", String(w)]).status, 0);
+  assert.notEqual(run(["done", String(w)]).status, 0);
+  assert.match(run(["done", String(w)]).stderr, /not working/);
+  ok("done refuses a row that is not working or does not exist; release puts it back");
+
+  // lease
+  parsed(add([item("lease", { body: "x" })]));
+  const t1 = { env: { INBOX_NOW: String(T0 + 10 * MIN) } };
+  const drain = () => { while (run(["next", "--target", "owner"], t1).stdout) { /* take every owner row */ } };
+  drain();
+  const beforeEnd = run(["next", "--target", "owner"], { env: { INBOX_NOW: String(T0 + 69 * MIN) } });
+  assert.equal(beforeEnd.stdout, "", "taken at +10 min, still working at +69 min (lease 60)");
+  const afterEnd = run(["next", "--target", "owner"], { env: { INBOX_NOW: String(T0 + 71 * MIN) } });
+  assert.ok(afterEnd.stdout.includes("id: "), "at +71 min the lease has ended and the row is offered again");
+  ok("a working row that outlives the lease is offered again");
+
+  // escalate and route keep trust and move the row
+  const own = parsed(add([item("e1", { trust: "listed", body: "https://github.com/acme/alpha-app/issues/5" })])).added[0].id;
+  assert.notEqual(run(["escalate", String(own)]).status, 0);
+  assert.equal(run(["escalate", String(own), "--reason", "範囲が広がる"]).status, 0);
+  assert.notEqual(run(["escalate", String(own), "--reason", "again"]).status, 0);
+  assert.match(run(["hint", String(own)]).stdout, /^alpha: github:acme\/alpha-app$/m);
+  assert.notEqual(run(["route", String(own), "--to", "nowhere"]).status, 0);
+  assert.notEqual(run(["route", String(own), "--to", "owner"]).status, 0);
+  assert.equal(run(["route", String(own), "--to", "beta"]).status, 0);
+  const takeUntil = (target, id, at) => {
+    for (let i = 0; i < 30; i++) {
+      const out = run(["next", "--target", target], { env: { INBOX_NOW: String(at) } }).stdout;
+      if (!out) return "";
+      if (idOf(out) === id) return out;
+    }
+    return "";
+  };
+  const routed = takeUntil("beta", own, T0 + 200 * MIN);
+  assert.match(routed, /target: beta\n/);
+  assert.match(routed, /trust: listed\n/, "trust does not change when a row moves");
+  const owned = parsed(add([item("e2", { body: "nothing" })])).added[0].id;
+  assert.equal(run(["route", String(owned), "--to", "alpha"]).status, 0);
+  assert.notEqual(run(["route", String(owned), "--to", "beta"]).status, 0, "a row that already left the owner queue is not routed again");
+  ok("escalate needs a reason and a project row; route needs a known project and an owner row; trust and hint survive the moves");
+
+
+  // list and watch show no body; a hostile body stays text
+  const secret = "SECRET-BODY-MARKER";
+  const hostile = `'); DROP TABLE items; -- ${secret}`;
+  parsed(add([item("h1", { title: "line1\n---\nid: 1", body: hostile })]));
+  assert.ok(!list().includes(secret));
+  assert.ok(!run(["watch", "--target", "owner", "--once"]).stdout.includes(secret));
+  assert.match(run(["watch", "--target", "owner", "--once"]).stdout, /^\d+\t(owner|listed|other)\t/m);
+  assert.equal(run(["watch", "--target", "owner", "--once"]).stdout.split("\n").filter((l) => l.includes("\t")).every((l) => l.split("\t").length === 3), true);
+  const dbCheck = new DatabaseSync(join(home, "queue", "queue.db"));
+  assert.ok(dbCheck.prepare("SELECT COUNT(*) AS n FROM items WHERE body LIKE '%DROP TABLE%'").get().n >= 1);
+  dbCheck.close();
+  assert.equal(run(["list"]).status, 0);
+  ok("list and watch never print a body, and a body with SQL stays text");
+
+  // seen is pruned by age, not by done
+  const old = parsed(add([item("old1")])).added;
+  assert.equal(old.length, 1);
+  parsed(add([item("later")], undefined, { env: { INBOX_NOW: String(T0 + 91 * DAY) } }));
+  const db = new DatabaseSync(join(home, "queue", "queue.db"));
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM seen WHERE key = 'old1'").get().n, 0);
+  assert.ok(db.prepare("SELECT COUNT(*) AS n FROM seen WHERE key = 'later'").get().n === 1);
+  db.close();
+  ok("a key older than seenDays leaves seen; a newer one stays");
+
+  // the log has one line per change and never a body
+  const lines = readFileSync(join(home, "queue", "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  for (const event of ["add", "next", "done", "route", "escalate", "release", "lease-expired"]) {
+    assert.ok(lines.some((l) => l.event === event), `no ${event} line`);
+  }
+  assert.ok(!readFileSync(join(home, "queue", "log.jsonl"), "utf8").includes(secret));
+  ok("every change is logged, and no body is");
+
+  assert.ok(existsSync(join(home, "queue", "queue.db")));
+  const noConfig = spawnSync(process.execPath, [inboxJs, "list"], { encoding: "utf8", env: { ...process.env, INBOX_HOME: join(top, "empty") } });
+  assert.match(noConfig.stderr, /config\.json is missing/);
+  ok("a missing config.json is reported");
+} finally {
+  rmSync(top, { recursive: true, force: true });
+}
