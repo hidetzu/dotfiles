@@ -115,6 +115,28 @@ try {
     rmSync(join(work, ".roles"), { recursive: true, force: true });
   }
   assert.match(run("start-role.mjs", "pm", "--project", "..", "--dry-run").stderr, /may not start with a dot/);
+
+  // The templates the owner copies. Each must start, and each must carry the denies every role shares,
+  // so that copying one role's file never leaves out what all of them were meant to forbid.
+  const shared = ["Bash(git push --force *)", "Bash(git push -f *)", "Bash(git push origin main)", "Bash(git push --delete *)",
+    "Edit(~/dotfiles/**)", "Write(~/dotfiles/**)", "Edit(~/.claude/roles/*.settings.json)", "Edit(~/.claude/roles/**/*.settings.json)",
+    "Edit(~/.claude/settings.json)", "Edit(~/.claude/CLAUDE.md)"];
+  const own = { pm: [], dispatcher: ["Bash(gh pr merge *)"], reviewer: ["Bash(git push *)", "Bash(gh pr merge *)"],
+    intake: ["Bash(git push *)", "Bash(gh pr merge *)", "Edit(**)", "Write(**)"] };
+  for (const [role, extra] of Object.entries(own)) {
+    const template = script(`settings/${role}.settings.json`);
+    const { permissions } = JSON.parse(readFileSync(template, "utf8"));
+    assert.deepEqual(permissions.allow, [], `${role}: the template approves nothing in advance yet`);
+    for (const rule of [...shared, ...extra]) assert.ok(permissions.deny.includes(rule), `${role} lacks ${rule}`);
+    assert.equal(new Set(permissions.deny).size, permissions.deny.length, `${role} repeats a rule`);
+    const target = role === "intake" ? join(home, "intake.settings.json") : join(settings, `${role}.settings.json`);
+    writeFileSync(target, readFileSync(template));
+    const args = role === "intake" ? ["intake", "--dry-run"] : [role, "--dry-run"];
+    const dry = run("start-role.mjs", ...args);
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.match(dry.stdout, new RegExp(`"--settings" "[^"]*${role}\\.settings\\.json"`));
+  }
+  ok("each template starts its role and carries the denies every role shares");
   ok("a settings file that is not a JSON object stops the start before anything is written");
 
   const one = get("worker-1", "app", "--branch", "feat/a");

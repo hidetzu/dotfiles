@@ -33,6 +33,7 @@ Slack ─▶ watcher ─ add ─┐
 |---|---|
 | `start-role.mjs`、`checkout.mjs`、`repos.mjs` | 使える（`pm`、`dispatcher`、`reviewer`） |
 | `inbox.mjs`（キュー） | 使える。自己テストあり |
+| 役ごとの設定（`--settings` と雛形） | 使える。雛形の `allow` は空で、`deny` だけ。パスの `deny` は実機では未確認 |
 | `intake`（オーナーとの窓口。スマホはここにつなぐ） | 起動と `roles.md` の手順を書いた。実際のセッションと `--model sonnet`、`--remote-control` は未確認 |
 | `slack-watch.mjs` | 使える。自己テストは手元の代わりの Slack で行い、本物の Slack では未確認 |
 | GitHub の依頼 | watcher は作らない。オーナーが issue や PR の URL を添えて intake に伝える（`docs/roles-queue.md` の「GitHub の依頼」）。`inbox add` に JSON を渡して手で積むこともできる |
@@ -86,6 +87,35 @@ node ~/.claude/roles/start-role.mjs intake --model opus
 - `--model NAME`：intake のモデル。省くと `sonnet`。エイリアスが通るかは実機では未確認。
 - `--project NAME`：セッション名の頭を決める。フォルダ名が同じ案件があるときに使う。一度指定すれば `.roles/project` に残る。
 - コードは役とワーカーごとに `.roles/<名前>/<リポジトリ>` に clone する。自動では消さない。
+
+## 役ごとの設定（許可と禁止）
+
+役のセッションに前もって許可すること、禁じることは、Claude Code の設定ファイルで持つ。オーナーが書き、`start-role.mjs` が `--settings` で渡す。セッションの文章（roles.md や AGENTS.md）では持たない。
+
+| 役 | 置き場所 |
+|---|---|
+| pm、dispatcher、reviewer | `~/.claude/roles/projects/<プロジェクト>/<役>.settings.json` |
+| intake | `~/.claude/roles/intake.settings.json` |
+
+`<プロジェクト>` はセッション名の頭（`--project` か、作業ディレクトリの名前）と同じ。雛形は `make deploy` で `~/.claude/roles/settings/` に張られるので、コピーして使う。リンクのまま置かない（雛形を変えたとき、黙って許可が変わるため）。
+
+```sh
+mkdir -p ~/.claude/roles/projects/my-project
+for role in pm dispatcher reviewer; do
+  cp ~/.claude/roles/settings/$role.settings.json ~/.claude/roles/projects/my-project/
+done
+cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
+```
+
+- 雛形の `allow` は空。roles.md のとおり、push とマージは毎回聞く。前もって許可するものは、オーナーが `allow` に足す。
+- `deny` は全役に共通で、force push、`main` と `master` への push、リモートのブランチの削除、`gh pr merge --admin`、`gh repo delete`、決まりのファイル（`~/dotfiles`、`~/.claude/roles` のスクリプトと設定、`~/.claude/settings.json`、`~/.claude/CLAUDE.md`）を Edit と Write で変えること。
+- 役ごとに足す `deny`：dispatcher はマージ。reviewer は push、commit、マージ。intake は push、commit、マージと、すべての Edit と Write。
+- `deny` は `allow` より強い。どの設定ファイルに書いた `allow` でも、`deny` に当たれば通らない。
+- ファイルがなければ「前もっての許可なし」と 1 行出して起動する。読めない、または JSON のオブジェクトでなければ起動しない。codex は読まない（allow も deny も効かない）。
+
+⚠ **`deny` はコマンドの形との照合で、壁としては完全ではない。** たとえば `git push` を引数なしで流して上流が `main` のとき、`git push origin HEAD:refs/heads/main` のような書き方、Bash の中でファイルを書くこと（`echo > file`）は、上の `deny` に当たらない。`main` を守る本当の壁は GitHub のブランチ保護で、`deny` はその手前の 1 枚。
+
+確かめたこと（使い捨てのリポジトリとローカルの bare origin、Claude Code 2.1.353、haiku、各 1 回）：`--settings` の `allow` は起動したセッションとサブエージェントの両方に効き、`deny` は force push を止めた。auto mode で、自動チェックが止める操作を `allow` が通すかは確かめていない。`Edit(~/dotfiles/**)` のようなパスの `deny` が効くかも、まだ実機では確かめていない。
 
 ## キュー（`inbox`）
 

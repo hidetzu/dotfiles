@@ -18,3 +18,7 @@ devhost/roles/repos.mjs              .claude/roles/repos.mjs
 devhost/roles/inbox.mjs              .claude/roles/inbox.mjs
 devhost/roles/slack-watch.mjs        .claude/roles/slack-watch.mjs
 devhost/roles/roles.md               .claude/roles/roles.md
+devhost/roles/settings/pm.settings.json  .claude/roles/settings/pm.settings.json
+devhost/roles/settings/dispatcher.settings.json  .claude/roles/settings/dispatcher.settings.json
+devhost/roles/settings/reviewer.settings.json  .claude/roles/settings/reviewer.settings.json
+devhost/roles/settings/intake.settings.json  .claude/roles/settings/intake.settings.json
