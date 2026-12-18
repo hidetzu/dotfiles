@@ -34,7 +34,7 @@ Slack / GitHub ─▶ watcher ─▶ inbox ─▶ プロジェクトの PM ─�
 | `inbox.mjs`（キュー） | 使える。自己テストあり |
 | `intake`（オーナーとの窓口。スマホはここにつなぐ） | 起動と `roles.md` の手順を書いた。実際のセッションと `--model sonnet`、`--remote-control` は未確認 |
 | `slack-watch.mjs` | 使える。自己テストは手元の代わりの Slack で行い、本物の Slack では未確認 |
-| `github-watch` | まだない。`inbox add` に JSON を渡せば、手で積める |
+| GitHub の依頼 | watcher は作らない。オーナーが issue や PR の URL を添えて intake に伝える（`docs/roles-queue.md` の「GitHub の依頼」）。`inbox add` に JSON を渡して手で積むこともできる |
 | PM が `inbox` を使う決め（`roles.md` の「依頼のキュー」） | 書いた。実際の PM のセッションでは未確認 |
 | devhost の `init` での Node の導入 | まだない。`node:sqlite` が使える版を別に入れる（動作を確かめたのは、手元の v26.15.0 と、CI の Node 24（`node-version: 24`）） |
 

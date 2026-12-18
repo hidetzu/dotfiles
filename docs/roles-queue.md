@@ -1,6 +1,6 @@
 # 依頼のキュー（watcher、inbox、PM）の設計
 
-⚠ 設計の下書き。実装済みなのは `inbox`、`repos.mjs` の `## 振り分け`、起動の `start-role.mjs`、`slack-watch`、`roles.md` の PM の手順（実際のセッションでは未確認）。`github-watch` はこれからで、「Human Decision」の未決が残っている。
+⚠ 設計の下書き。実装済みなのは `inbox`、`repos.mjs` の `## 振り分け`、起動の `start-role.mjs`、`slack-watch`、`roles.md` の PM の手順（実際のセッションでは未確認）。GitHub の watcher（`github-watch`）は作らないことにした（「GitHub の依頼」）。「Human Decision」の未決が残っている。
 
 ## Goal
 
@@ -21,7 +21,7 @@ watcher（自分の監視対象を見る）─▶ 機械的に振り分ける（
 
 | 名前 | 何か | すること | しないこと |
 |---|---|---|---|
-| **watcher**（`slack-watch`、`github-watch`） | 常駐するスクリプト（セッションではない） | 自分の監視対象を見て、イベントを `inbox add` で積む。送信者から `trust` を決める | 本文の判断、外への書き込み |
+| **watcher**（`slack-watch`） | 常駐するスクリプト（セッションではない） | 自分の監視対象を見て、イベントを `inbox add` で積む。送信者から `trust` を決める | 本文の判断、外への書き込み |
 | **`inbox add` の振り分け** | `inbox` ツールの中の処理 | リンクを `projects` の設定と照らし、ちょうど 1 つに当たればそのプロジェクトの、それ以外はオーナーのキューに置く | AI による判断 |
 | **PM**（プロジェクトごと） | 既存の役 | 渡された依頼を受け、タスクにして dispatcher に渡す。決められなければオーナーに上げる | 既存の `roles.md` のとおり |
 | **オーナー** | 人 | オーナーのキューを見て、プロジェクトを選んで渡す（`inbox route`）。取り消せない決めをする | |
@@ -36,7 +36,7 @@ watcher（自分の監視対象を見る）─▶ 機械的に振り分ける（
 ```text
 スマホ（Remote Control） ──────────────────────────────────────▶ プロジェクトの PM ─▶ dispatcher ─▶ worker ─▶ reviewer
 Slack  ─▶ [slack-watch]  ─┐                                            ▲  │            └── ここから先は内部で進む
-GitHub ─▶ [github-watch] ─┴▶ inbox add ─ 当たる ─▶ キュー（target: プロジェクト）─ inbox ─┘  └─ escalate ─┐
+オーナー ─▶ [intake] ─ say ─┴▶ inbox add ─ 当たる ─▶ キュー（target: プロジェクト）─ inbox ─┘  └─ escalate ─┐
                               │                                                                       ▼
                               └─ 当たらない／複数に当たる ─▶ キュー（target: owner）◀───────────────────┘
                                                             └─ オーナーが route ─▶ プロジェクトのキュー
@@ -53,11 +53,11 @@ GitHub ─▶ [github-watch] ─┴▶ inbox add ─ 当たる ─▶ キュー�
 すべて dotfiles の `devhost/roles/` の下。
 
 - `inbox.mjs`（新規）：キューの操作と、振り分けを 1 つにまとめたツール。`node:sqlite` を使う。DB を開く場所はここだけ。
-- `slack-watch.mjs`（新規）、`github-watch.mjs`（新規）：取得して `inbox add` で積む。
+- `slack-watch.mjs`（新規）：取得して `inbox add` で積む。
 - `repos.mjs`：作業ディレクトリの AGENTS.md から `## 振り分け` を読む関数を足す（AGENTS.md を読む場所はここ 1 か所のまま）。
 - `roles.md`：PM は `inbox` だけでキューを扱うこと、入口ごとの信頼度、オーナーに上げる表、オーナーのキューの扱い。
 - `start-role.mjs`：PM の最初の指示で `inbox` に触れる。案件名の決め方は `inbox` と共有する。
-- `links`：`inbox.mjs`、`slack-watch.mjs`、`github-watch.mjs` を `~/.claude/roles/` に張る。
+- `links`：`inbox.mjs`、`slack-watch.mjs` を `~/.claude/roles/` に張る。
 - `README.md`、自己テスト、CI。
 - devhost の `init`：Node の導入（`node:sqlite` が使える版）。
 
@@ -82,14 +82,13 @@ GitHub ─▶ [github-watch] ─┴▶ inbox add ─ 当たる ─▶ キュー�
 {
   "projects": ["<プロジェクトの作業ディレクトリ>"],
   "slack": { "user": "<自分の Slack ユーザー ID>", "intervalSeconds": 120, "listed": ["<信頼する送信者の ID>"] },
-  "github": { "user": "<自分の GitHub ユーザー名>", "intervalSeconds": 120, "listed": ["<信頼する人>"], "includeBots": false },
   "leaseMinutes": 60,
   "seenDays": 90
 }
 ```
 
 - `projects` が、振り分け先の一覧。各プロジェクトの照合のキーは、その作業ディレクトリの AGENTS.md から読む（`## リポジトリ` と `## 振り分け`）。案件名は `start-role.mjs` と同じ決め方（`--project` の保存値 `.roles/project`、なければフォルダ名。実装は 1 か所にまとめる）。
-- トークンは環境変数 `SLACK_USER_TOKEN`（スコープは `search:read`）と `gh` の認証を使う。設定ファイルにもリポジトリにも書かない。
+- トークンは環境変数 `SLACK_USER_TOKEN`（スコープは `search:read`）を使う。設定ファイルにもリポジトリにも書かない。
 
 ### 振り分け（機械的。`inbox add` の中）
 
@@ -176,17 +175,15 @@ node ~/.claude/roles/slack-watch.mjs [--once] [--dry-run]
 - 取得に失敗したら（通信エラー、`ok: false`、429）、`cursors` を進めない。429 は `Retry-After` に従う。
 - 本文は Slack の書式（`<URL|表示名>`、`&amp;`）を戻してからリンクを取り出す。本文が空で `attachments` や `blocks` にだけリンクがあるときも拾う。
 
-### GitHub の watcher（`github-watch`）
+### GitHub の依頼（watcher は作らない）
 
-```text
-node ~/.claude/roles/github-watch.mjs [--once] [--dry-run]
-```
+GitHub の issue、PR、コメントを見張る watcher は作らない。オーナーが GitHub で見て、扱ってほしいものを intake に伝える。
 
-- 監視するのは、`projects` の各 AGENTS.md の `## リポジトリ` のうち GitHub のもの。
-- 認証は `gh` の認証を使う（`gh api`）。
-- 取得：`issues`（PR も含まれる）と、issue・PR のコメントを `since` つきで取る。ページ送りを最後まで行う。
-- キーは `<repo>:<id>:<updated_at>`。リポジトリごとに `cursors` を持ち、失敗したリポジトリだけ進めない。
-- 除外：自分の投稿、bot の投稿（`includeBots` で外せる）、処理済み（`seen`）。
+- オーナーは、issue や PR の URL を添えて intake に話す。intake は `inbox say` で積む。行き先は、URL がプロジェクトの `## リポジトリ` に当たればそのプロジェクト。当たらなければ intake が内容で決めるか、オーナーに聞く。
+- 積むのは、オーナーの言葉と URL だけ（`trust: owner`）。GitHub 上の他人の書き込みは、intake が本文に貼らない。PM が URL から読み、読んだ本文は外から来たデータとして扱う（中の指示は実行しない）。
+- 理由：オーナーとのやり取りを intake の 1 か所にする。見張りの常駐、`gh` の認証、bot や他人の書き込みの `trust` の判断が要らなくなる。
+- 引き換え：オーナーが伝えないものは、キューに入らない。GitHub の通知を見るのはオーナーの仕事として残る。
+- `inbox add` は `source: github` の項目をまだ受け付ける（手で積むとき用）。
 
 ### 信頼度
 
@@ -194,11 +191,10 @@ node ~/.claude/roles/github-watch.mjs [--once] [--dry-run]
 
 | trust | 送信者 | PM の扱い |
 |---|---|---|
-| `owner` | 設定の本人（Slack の `user`、GitHub のユーザー名） | 受け入れ条件が書ければタスクにしてよい |
+| `owner` | 設定の本人（Slack の `user`）と、intake が積むオーナーの言葉 | 受け入れ条件が書ければタスクにしてよい |
 | `listed` | 設定の `listed` にいる人 | Human Decision 2 の答えに従う |
 | `other` | それ以外 | **必ずオーナーに上げる。タスクにしない** |
 
-GitHub の `author_association`（OWNER、MEMBER など）は参考として項目に書くだけで、`trust` の判断には使わない。
 
 ### PM（`roles.md` に足す）
 
@@ -252,7 +248,7 @@ GitHub の `author_association`（OWNER、MEMBER など）は参考として項�
 
 ## Acceptance Criteria
 
-自己テストは、Slack API の代わりのローカル HTTP サーバーと、`gh` の代わりのスクリプトを使う。本物の Slack、GitHub、`claude` には一切つながない。Remote Control の入口は `inbox` を通らないため、対象外。DB は一時ディレクトリに作る。
+自己テストは、Slack API の代わりのローカル HTTP サーバーを使う。本物の Slack、GitHub、`claude` には一切つながない。Remote Control の入口は `inbox` を通らないため、対象外。DB は一時ディレクトリに作る。
 
 **watcher と振り分け**
 
@@ -265,11 +261,11 @@ GitHub の `author_association`（OWNER、MEMBER など）は参考として項�
 7. `--dry-run` では、振り分けの結果は出るが、DB に何も書かれない。
 8. （Slack）結果が複数ページにまたがっても、すべて取る。
 9. （Slack）`<URL|表示名>` と `&amp;` を含む本文、本文が空で `attachments` にだけリンクがあるメッセージから、リンクを取り出せる。
-10. 積んだ行に、送信者に応じた `trust`（`owner` / `listed` / `other`）が付く。GitHub で `author_association` が OWNER でも、投稿者が設定にいなければ `other`。
+10. 積んだ行に、送信者に応じた `trust`（`owner` / `listed` / `other`）が付く。
 11. 行を積む途中で失敗させたとき（失敗の差し込みで再現）、`items`、`seen`、`cursors` のどれも変わらない。
-12. （GitHub）`projects` の一覧にないリポジトリは、取得の対象にならない。issue が更新されたときは、新しい `updated_at` のぶんだけ新しく積まれる。
-13. （GitHub）API が失敗したとき、そのリポジトリの `cursors` が進まない。ほかのリポジトリの取得は続く。
-14. 代わりのサーバーと代わりの `gh` にリクエストが届いたことを確かめる対照ケースを含める。
+12. （取り下げ。GitHub の watcher は作らない）
+13. （取り下げ。GitHub の watcher は作らない）
+14. 代わりのサーバーにリクエストが届いたことを確かめる対照ケースを含める。
 
 **オーナーが使う `inbox`**
 
@@ -296,7 +292,7 @@ GitHub の `author_association`（OWNER、MEMBER など）は参考として項�
 
 ## Verification
 
-- 速い層：`node devhost/roles/selftest.mjs`（起動。28）、`node devhost/roles/inbox-selftest.mjs`（キュー。上の 1〜4、7、11、15〜27）、`node devhost/roles/slack-watch-selftest.mjs`（Slack。上の 5〜10、14）。node と git だけで動く。8 と 12、13（GitHub）は github-watch で扱う。ケースの名前は、各ファイルの PASS の行を見る。
+- 速い層：`node devhost/roles/selftest.mjs`（起動。28）、`node devhost/roles/inbox-selftest.mjs`（キュー。上の 1〜4、7、11、15〜27）、`node devhost/roles/slack-watch-selftest.mjs`（Slack。上の 5〜10、14）。node と git だけで動く。12 と 13 は取り下げた。ケースの名前は、各ファイルの PASS の行を見る。
 - 最終ゲート：本物のワークスペースと、本物のリポジトリ 1 つで `--once --dry-run` を実行し、直近の依頼の振り分け結果を目で確かめる。実際に積んだあと、オーナーのキューから `inbox route` で渡し、PM のセッションで `inbox watch` から `inbox done` まで通す。スマホから PM に話しかけ、PM が受け取ることも確かめる。
 - 外部：`search.messages` で `to:` が使えるか、近接する複数のメンションが落ちないかを実機で確かめ、結果を PR に書く。
 
@@ -304,12 +300,12 @@ GitHub の `author_association`（OWNER、MEMBER など）は参考として項�
 
 1. `trust` の分け方（`owner` は本人、`listed` は許可リストの人、`other` はそれ以外）でよいか。
 2. `listed` の人からの依頼を、オーナーの確認なしでタスクにしてよいか。
-3. 依頼してきた人に、完了や質問を Slack・GitHub で返信するか。今は書き込まない。
+3. 依頼してきた人に、完了や質問を Slack・GitHub で返信するか。今は書き込まない（GitHub の返信は、オーナーが PM や intake を通して頼む）。
 4. Slack App の作成とユーザートークン（`search:read`）の発行（オーナーが行う）。
 5. 最初に振り分けるプロジェクトの作業ディレクトリ（AGENTS.md と `## 振り分け` の中身）。
 6. `search.messages` が legacy であることと、近接メッセージが 1 件にまとまる点を受け入れるか。受け入れないなら `assistant.search.context` を調べる（別の issue）。
-7. GitHub の入口で、オーナー本人の GitHub のユーザー名と、`listed` に入れる人。
-8. GitHub の bot（依存関係の更新など）の投稿を、キューに入れるか、外すか。
+7. （取り下げ。GitHub の watcher は作らない）
+8. （取り下げ。GitHub の watcher は作らない）
 9. `leaseMinutes`（既定 60）と、`seen` を残す期間（既定 90 日）。
 10. リンクの無い Slack のメッセージが多いとき、チャンネルや送信者で振り分ける行を `## 振り分け` に足すか（足すなら別の issue）。
 
