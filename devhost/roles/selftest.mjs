@@ -94,7 +94,6 @@ try {
     symlinkSync(join(settings, "nowhere.json"), pmFile);
     assert.match(run("start-role.mjs", "pm", "--dry-run").stderr, /cannot read .*pm\.settings\.json \(ENOENT\)/);
     rmSync(pmFile);
-    writeFileSync(pmFile, "{not json");
   }
   if (process.platform !== "win32") {
     // A stand-in claude that records its arguments, so a real start is observable and starts nothing.
@@ -103,6 +102,7 @@ try {
     writeFileSync(join(bin, "claude"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${seen}'\n`, { mode: 0o755 });
     const real = (...args) => spawnSync(process.execPath, [script("start-role.mjs"), ...args],
       { cwd: work, encoding: "utf8", env: { ...env, PATH: `${bin}:${process.env.PATH}` } });
+    writeFileSync(join(settings, "pm.settings.json"), "{not json");
     const refused = real("pm");
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, /pm\.settings\.json is not JSON/);
