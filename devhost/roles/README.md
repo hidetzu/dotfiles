@@ -107,7 +107,7 @@ done
 cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 ```
 
-- 雛形の `allow` は空。roles.md のとおり、push とマージは毎回聞く。前もって許可するものは、オーナーが `allow` に足す。
+- 雛形の `allow` は空なので、このままではすべて毎回聞く。聞かずに進めてよい操作は、オーナーが `allow` に足す（roles.md の「マージと push」）。roles.md の「必ず止まる」に当たる操作は、`allow` に書いても聞く。force push やデフォルトブランチへの直接の push などは、聞いても使わない。
 - 全役に共通の `deny`（4 つの雛形で同じ。selftest が pm のものと突き合わせる）：
   - force push（フラグが前でも後ろでも、`+` つきの refspec も）と、`--mirror`・`--prune`（リモートのブランチを消しうる）
   - `git -C`、`--git-dir`、`--work-tree`、`-c` を挟んだ push（この形はほかの規則に当たらないため、まとめて止める。push は clone の中で `git push …` と書く）
@@ -126,6 +126,8 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 - 起動した作業ディレクトリの `AGENTS.md`、`CLAUDE.md`、`.claude/` は守っていない。`Edit(./AGENTS.md)` は下の階層の `sub/AGENTS.md` まで止めた。作業ディレクトリの下にはワーカーの clone があり、clone の中の `AGENTS.md` を直せなくなるため外した。セッションがこれらを書き換えて、次の起動の許可を広げる道は残っている。作業ディレクトリの絶対パスで書けば当てられるので、`start-role` が起動のたびに足す形を別に考える。
 
 ほかにも当たらない書き方は残る。たとえば、引数なしの `git push` で上流が `main` のとき、別名（`git config alias`）やスクリプトの中から push すること、Bash の中でファイルを書くこと（`echo > file`）。`main` を守る本当の壁は GitHub のブランチ保護で、`deny` はその手前の 1 枚。
+
+roles.md の「必ず止まる」のうち、決まりのファイルを変える PR のマージを止めるのは、pm が変更ファイルの一覧を確かめることだけ。`allow` に書かれた `gh pr merge` は、中身にかかわらず Claude Code では止まらない。決まりであって、壁ではない。
 
 確かめたこと（使い捨てのリポジトリとローカルの bare origin、Claude Code 2.1.353、haiku、各 1 回、`dontAsk`）。`dontAsk` は `allow` にないものをすべて拒むので、測るときは雛形の `deny` に `allow: Bash(git push *)、Bash(git -C *)、Edit(//**)、Read(//**)` を足した。止まったものは `deny` で止まった：
 
