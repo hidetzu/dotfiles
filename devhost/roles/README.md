@@ -36,7 +36,7 @@ Slack / GitHub ─▶ watcher ─▶ inbox ─▶ プロジェクトの PM ─�
 | `slack-watch.mjs` | 使える。自己テストは手元の代わりの Slack で行い、本物の Slack では未確認 |
 | `github-watch` | まだない。`inbox add` に JSON を渡せば、手で積める |
 | PM が `inbox` を使う決め（`roles.md` の「依頼のキュー」） | 書いた。実際の PM のセッションでは未確認 |
-| devhost の `init` での Node の導入 | まだない。`node:sqlite` が使える版を別に入れる（動作を確かめたのは v26.15.0 だけ） |
+| devhost の `init` での Node の導入 | まだない。`node:sqlite` が使える版を別に入れる（動作を確かめたのは、手元の v26.15.0 と、CI の Node 24（`node-version: 24`）） |
 
 ## 作業ディレクトリ
 
@@ -145,5 +145,7 @@ node ~/.claude/roles/slack-watch.mjs                      # 常駐（intervalSec
 
 - メンション（`<@自分の ID>`）と DM（`to:<@自分の ID>`）を取る。自分の投稿は除く。
 - 取得に失敗したら（ネットワーク、`ok: false`、HTTP 500、JSON でない答え）、何も進めず、標準エラーに `FAILED` を出す。次の周に同じ範囲を取り直す。429 は `Retry-After` を待って最大 3 回やり直す。
+- 取得は「前回の位置の 1 時間前から」。`ts` が読めないメッセージが 1 件でもあれば、その周は失敗にして何も進めない。
+- トークンは `slack.com` か、このマシン（テスト用の代わりのサーバー）にしか送らない。`SLACK_API_BASE` がそれ以外を指していると起動を断る。`inbox` には、トークンを渡さない。
 - Slack の `search.messages` は legacy で、近い位置の一致が 1 件にまとまる。続けて届いたメンションが落ちることがある（Slack の挙動で、ここでは防げない）。
 - `to:` の指定が Web API で使えるかは、本物の Slack では確かめていない。
