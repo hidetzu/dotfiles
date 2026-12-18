@@ -3,7 +3,7 @@
 //   node devhost/roles/selftest.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,6 +72,26 @@ try {
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, /pm\.settings\.json is not (JSON|a JSON object)/);
   }
+  writeFileSync(join(home, "intake.settings.json"), "{not json");
+  assert.match(run("start-role.mjs", "intake", "--dry-run").stderr, /intake\.settings\.json is not JSON/);
+  assert.match(run("start-role.mjs", "pm", "codex", "--dry-run").stderr, /neither its allow nor its deny rules/);
+  writeFileSync(join(home, "intake.settings.json"), "{}");
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+    // There but unreadable is not absent: it stops the start instead of starting without the deny rules.
+    const pmFile = join(settings, "pm.settings.json");
+    writeFileSync(pmFile, "{}");
+    chmodSync(pmFile, 0o000);
+    assert.match(run("start-role.mjs", "pm", "--dry-run").stderr, /cannot read .*pm\.settings\.json \(EACCES\)/);
+    chmodSync(pmFile, 0o644);
+    chmodSync(settings, 0o000);
+    assert.match(run("start-role.mjs", "pm", "--dry-run").stderr, /cannot look at .*pm\.settings\.json \(EACCES\)/);
+    chmodSync(settings, 0o755);
+    rmSync(pmFile);
+    symlinkSync(join(settings, "nowhere.json"), pmFile);
+    assert.match(run("start-role.mjs", "pm", "--dry-run").stderr, /cannot read .*pm\.settings\.json \(ENOENT\)/);
+    rmSync(pmFile);
+    writeFileSync(pmFile, "{not json");
+  }
   if (process.platform !== "win32") {
     // A stand-in claude that records its arguments, so a real start is observable and starts nothing.
     const bin = join(top, "bin"), seen = join(top, "claude-args");
@@ -81,6 +101,7 @@ try {
       { cwd: work, encoding: "utf8", env: { ...env, PATH: `${bin}:${process.env.PATH}` } });
     const refused = real("pm");
     assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /pm\.settings\.json is not JSON/);
     assert.ok(!existsSync(seen), "claude was started with a broken settings file");
     assert.ok(!existsSync(join(work, ".roles")));
     writeFileSync(join(settings, "pm.settings.json"), "{}");
