@@ -13,8 +13,21 @@
 // --project names the sessions, for two work directories with the same name. It is kept in
 // .roles/project, so it is given once. Without it the directory name is used.
 // What each role does is owned by roles.md next to this script. The first prompt only points there.
+//
+// What a role may do without asking is a Claude Code settings file the owner writes, outside every repository:
+//   <home>/projects/<project>/<role>.settings.json   (pm, dispatcher, reviewer)
+//   <home>/intake.settings.json                      (intake)
+// <home> is $INBOX_HOME, else ($CLAUDE_CONFIG_DIR or ~/.claude)/roles, the same as inbox.mjs.
+// It is passed with --settings, so it holds for that session and its subagents (both seen to hold with
+// Claude Code 2.1.353, 2026-12-19). Its deny rules win over any allow.
+// Only a file that is not there at all (ENOENT) counts as absent: the session then starts with nothing approved
+// in advance. Anything else stops the start, because starting without its deny rules is the unsafe way to fail:
+// a file that cannot be read (no permission, a link to nothing) and a file that is not a JSON object.
+// The contents are not checked yet: {} passes and denies nothing.
+// codex reads none of it, neither the allow nor the deny rules.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { projectName, readRepos, UNSAFE } from "./repos.mjs";
@@ -46,6 +59,27 @@ const work = process.cwd();
 const here = dirname(fileURLToPath(import.meta.url));
 const slash = (path) => path.replaceAll("\\", "/");
 const withRemote = (name) => (remote ? ["--remote-control", name] : []);
+const home = process.env.INBOX_HOME ?? join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "roles");
+const note = (line) => process.stderr.write(`start-role: ${line}\n`);
+// The settings file for one session, as --settings arguments. Checked before anything is written or started.
+const settingsFor = (file) => {
+  try { lstatSync(file); } catch (e) {
+    if (e.code !== "ENOENT") die(`cannot look at ${slash(file)} (${e.code}). Fix it first`);
+    note(`no settings at ${slash(file)}, so nothing is approved in advance`);
+    return [];
+  }
+  let text;
+  try { text = readFileSync(file, "utf8"); } catch (e) { die(`cannot read ${slash(file)} (${e.code}). Fix it first`); }
+  if (engine !== "claude") {
+    note(`${engine} does not read ${slash(file)}: neither its allow nor its deny rules hold for this session`);
+    return [];
+  }
+  let parsed;
+  try { parsed = JSON.parse(text); } catch (e) { die(`${slash(file)} is not JSON (${e.message}). Fix it first`); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) die(`${slash(file)} is not a JSON object. Fix it first`);
+  if (/["%]/.test(slash(file))) die("the settings path holds a quote or a percent sign");
+  return ["--settings", slash(file)];
+};
 
 if (role === "intake") {
   const rules = slash(join(here, "roles.md"));
@@ -54,7 +88,8 @@ if (role === "intake") {
   if (/["%]/.test(rules + inbox)) die("a path holds a quote or a percent sign");
   const prompt = `You are the intake session, named intake. Read the file ${rules} and act only as that role (its intake section). `
     + `The request queue tool is ${inbox}; run it with node. Run its projects command to see the projects. Then wait for the owner.`;
-  const args = ["-n", "intake", "--model", model || "sonnet", ...withRemote("intake"), prompt];
+  const args = ["-n", "intake", "--model", model || "sonnet", ...withRemote("intake"),
+    ...settingsFor(join(home, "intake.settings.json")), prompt];
   if (dry) {
     console.log(`directory: ${work} (the intake session belongs to no project)`);
     console.log(`command:   claude ${args.map((a) => JSON.stringify(a)).join(" ")}`);
@@ -94,7 +129,9 @@ const prompt = `You are the ${role} session, named ${name}. Read the file ${rule
     : "Read your handoff state if there is one, report the current state in three lines, then wait."
       + (role === "pm" ? ` The request queue tool is ${slash(join(here, "inbox.mjs"))}; run it with node and follow the queue section of roles.md.` : ""));
 
-const args = engine === "claude" ? ["-n", name, ...withRemote(name), prompt]
+if (project.startsWith(".")) die("the project name may not start with a dot. Give another with --project");
+const settings = settingsFor(join(home, "projects", project, `${role}.settings.json`));
+const args = engine === "claude" ? ["-n", name, ...withRemote(name), ...settings, prompt]
   : role === "reviewer" ? ["--sandbox", "read-only", prompt]
   : [prompt];
 
