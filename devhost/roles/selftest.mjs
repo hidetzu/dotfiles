@@ -72,6 +72,23 @@ try {
     out = dryAs("pm");
     assert.doesNotMatch(out.stderr, /does not allow/);
     assert.doesNotMatch(dryAs("reviewer").stderr, /does not allow/, "reviewer does not use the queue");
+    // a copy made before the templates denied --auto: the start says which rules are missing (and still starts)
+    assert.match(out.stderr, /pm\.settings\.json does not deny Bash\(gh pr merge --auto\*\) and Bash\(gh pr merge \* --auto\*\): it was copied before/);
+    writeFileSync(pmSettings, JSON.stringify({ permissions: { allow: [`Bash(${join(lib, "roles-inbox")}:*)`],
+      deny: ["Bash(gh pr merge --auto*)"] } }));
+    out = dryAs("pm");
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stderr, /does not deny Bash\(gh pr merge \* --auto\*\): it was copied/);
+    writeFileSync(pmSettings, JSON.stringify({ permissions: { allow: [`Bash(${join(lib, "roles-inbox")}:*)`],
+      deny: ["Bash(gh pr merge --auto*)", "Bash(gh pr merge * --auto*)"] } }));
+    assert.doesNotMatch(dryAs("pm").stderr, /does not deny/);
+    assert.doesNotMatch(dryAs("reviewer").stderr, /does not deny/, "no settings file: nothing to point at");
+    // a copy that denies every gh pr merge (as dispatcher, reviewer and intake do) already stops --auto: nothing to say
+    const reviewerSettings = join(dirname(pmSettings), "reviewer.settings.json");
+    writeFileSync(reviewerSettings, JSON.stringify({ permissions: { allow: [], deny: ["Bash(gh pr merge*)"] } }));
+    assert.doesNotMatch(dryAs("reviewer").stderr, /does not deny/, "gh pr merge* covers --auto");
+    writeFileSync(reviewerSettings, JSON.stringify({ permissions: { allow: [], deny: [] } }));
+    assert.match(dryAs("reviewer").stderr, /reviewer\.settings\.json does not deny Bash\(gh pr merge --auto\*\)/);
     rmSync(join(top, "config", "roles", "projects"), { recursive: true });
     ok("with the ledger installed, pm and intake are told its root entry (no sudo to type), a missing entry stops the start, and settings that do not allow it are pointed out");
   }
@@ -305,7 +322,8 @@ if (sub === "list") {
   const denyOf = (role) => JSON.parse(readFileSync(script(`settings/${role}.settings.json`), "utf8")).permissions;
   const shared = denyOf("pm").deny;
   for (const rule of ["Bash(git push * --force*)", "Bash(git push * main)", "Bash(git -C * push*)",
-    "Bash(gh pr merge --admin*)", "Bash(gh api *merge*)", "Edit(~/dotfiles/**)"]) {
+    "Bash(gh pr merge --admin*)", "Bash(gh pr merge --auto*)", "Bash(gh pr merge * --auto*)",
+    "Bash(gh api *merge*)", "Edit(~/dotfiles/**)"]) {
     assert.ok(shared.includes(rule), `pm lacks ${rule}`);
   }
   for (const [role, extra] of Object.entries(own)) {
