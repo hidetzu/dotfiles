@@ -43,14 +43,28 @@ copied=(inbox.mjs repos.mjs ledger/inbox-user.sh ledger/inbox-admin.sh)
 for f in "${copied[@]}"; do [ -f "$src/$f" ] || die "missing $src/$f"; done
 
 # git runs as the owner, never as root: the repository's own config (hooks, fsmonitor) is the session's to write.
+# safe.directory='*' is safe only because of that; never move it to a git run as root.
 ownergit() { sudo -u "$owner" git -c safe.directory='*' -C "$src" "$@"; }
 head=$(ownergit rev-parse HEAD 2>/dev/null) || die "$src is not a git checkout the owner can read; install only from a commit"
-dirty=$(ownergit status --porcelain -- . 2>/dev/null)
-say "Source: $src at $head"
-for f in "${copied[@]}"; do say "  $(sha256sum "$src/$f" | cut -d' ' -f1)  $f"; done
+# "-- ." is devhost/roles/, which holds every file copied.
+dirty=$(ownergit status --porcelain -- . 2>/dev/null) || die "git status failed in $src"
 if [ -n "$dirty" ]; then
   say "Uncommitted changes in $src:"; printf '%s\n' "$dirty" | sed 's/^/    /'
   $apply && die "refusing --apply with uncommitted changes. Install only what is committed, after reading its diff"
+fi
+
+# Copied once into a root-owned folder: the sha256 shown is of what gets installed, even if the source changes meanwhile.
+stage=$(mktemp -d)
+trap 'rm -r "$stage"' EXIT
+for f in "${copied[@]}"; do install -D -m 644 "$src/$f" "$stage/$f"; done
+say "Source: $src at $head"
+for f in "${copied[@]}"; do say "  $(sha256sum "$stage/$f" | cut -d' ' -f1)  $f"; done
+if [ -f "$lib/INSTALLED" ]; then
+  was=$(cat "$lib/INSTALLED")
+  say "Installed now: $was. Read what changes before --apply: git -C $src diff $was $head -- ."
+  ownergit diff --stat "$was" "$head" -- . 2>/dev/null | sed 's/^/    /' || say "    (git cannot compare them: read all of $src)"
+else
+  say "Nothing installed yet. Read all of $src before --apply."
 fi
 
 # The admin wall is the owner's password. These make it no wall; they are checked before and after.
@@ -59,8 +73,17 @@ warnings() {
   listed=$(sudo -l -U "$owner" 2>/dev/null || true)
   if grep -Eq 'NOPASSWD: *ALL' <<<"$listed"; then say "WARNING: $owner may run every command without a password (NOPASSWD: ALL). Then any session can resume or register."; fi
   if grep -q '!authenticate' <<<"$listed"; then say "WARNING: sudo does not ask $owner for a password (!authenticate). Then any session can resume or register."; fi
-  local others
-  others=$(grep -E 'NOPASSWD' <<<"$listed" | grep -v "$lib/inbox-user" || true)
+  # One rule's commands share a line (NOPASSWD: a, b), so split them: anything but inbox-user is a warning.
+  local others="" line cmd cmds
+  while IFS= read -r line; do
+    line=${line#*NOPASSWD:}
+    IFS=',' read -ra cmds <<<"${line%%PASSWD:*}"
+    for cmd in "${cmds[@]}"; do
+      cmd="${cmd#"${cmd%%[![:space:]]*}"}"; cmd="${cmd%"${cmd##*[![:space:]]}"}"
+      [ -n "$cmd" ] && [ "$cmd" != "$lib/inbox-user" ] && others+="$cmd"$'\n'
+    done
+  done < <(grep 'NOPASSWD:' <<<"$listed")
+  others=${others%$'\n'}
   if [ -n "$others" ]; then say "WARNING: $owner has password-free rules besides inbox-user:"; printf '    %s\n' "$others"; fi
   local g
   for g in $(id -nG "$owner"); do
@@ -68,6 +91,26 @@ warnings() {
   done
 }
 warnings
+
+rules=$(cat <<RULES
+# Written by devhost/roles/ledger/setup-arch.sh. Sessions reach the ledger only through inbox-user.
+# env_reset here, whatever the rest of sudoers says: the wrapper's env -i starts only after /bin/sh has (LD_PRELOAD).
+Defaults!$lib/inbox-user env_reset, !setenv
+Defaults!$lib/inbox-user env_keep += "INBOX_WHO"
+Defaults!$lib/inbox-admin env_reset, !setenv, timestamp_timeout=0
+$owner ALL=($user) NOPASSWD: $lib/inbox-user
+$owner ALL=($user) $lib/inbox-admin
+RULES
+)
+say "- $sudoers (checked by visudo):"
+printf '%s\n' "$rules" | sed 's/^/    /'
+if [ -e "$sudoers" ] && ! diff -q "$sudoers" <(printf '%s\n' "$rules") >/dev/null; then
+  say "$sudoers exists and differs:"
+  diff "$sudoers" <(printf '%s\n' "$rules") | sed 's/^/    /' || true
+  $apply && ! $force && die "refusing to replace $sudoers. Read the difference, then add --force. Nothing was changed"
+fi
+printf '%s\n' "$rules" > "$stage/sudoers"
+visudo -cf "$stage/sudoers" >/dev/null || die "visudo refused the rules; nothing was changed"
 
 $apply || say "Dry run. Nothing changes. With --apply:"
 
@@ -84,33 +127,13 @@ elif ! $apply; then say "  would write $data/config.json with no projects, if th
 
 say "- $lib: owned by root, so no session can change the code the ledger runs"
 run install -d -o root -g root -m 755 "$lib"
-run install -o root -g root -m 644 "$src/inbox.mjs" "$src/repos.mjs" "$lib/"
-run install -o root -g root -m 755 "$src/ledger/inbox-user.sh" "$lib/inbox-user"
-run install -o root -g root -m 755 "$src/ledger/inbox-admin.sh" "$lib/inbox-admin"
+run install -o root -g root -m 644 "$stage/inbox.mjs" "$stage/repos.mjs" "$lib/"
+run install -o root -g root -m 755 "$stage/ledger/inbox-user.sh" "$lib/inbox-user"
+run install -o root -g root -m 755 "$stage/ledger/inbox-admin.sh" "$lib/inbox-admin"
+if $apply; then printf '%s\n' "$head" > "$lib/INSTALLED"; fi
 
-rules=$(cat <<RULES
-# Written by devhost/roles/ledger/setup-arch.sh. Sessions reach the ledger only through inbox-user.
-# env_reset here, whatever the rest of sudoers says: the wrapper's env -i starts only after /bin/sh has (LD_PRELOAD).
-Defaults!$lib/inbox-user env_reset, !setenv
-Defaults!$lib/inbox-user env_keep += "INBOX_WHO"
-Defaults!$lib/inbox-admin env_reset, !setenv, timestamp_timeout=0
-$owner ALL=($user) NOPASSWD: $lib/inbox-user
-$owner ALL=($user) $lib/inbox-admin
-RULES
-)
-say "- $sudoers:"
-printf '%s\n' "$rules" | sed 's/^/    /'
-if [ -e "$sudoers" ] && ! diff -q "$sudoers" <(printf '%s\n' "$rules") >/dev/null; then
-  say "$sudoers exists and differs:"
-  diff "$sudoers" <(printf '%s\n' "$rules") | sed 's/^/    /' || true
-  $apply && ! $force && die "refusing to replace $sudoers. Read the difference, then add --force"
-fi
 if $apply; then
-  tmp=$(mktemp)
-  printf '%s\n' "$rules" > "$tmp"
-  visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "visudo refused the rules; nothing was installed"; }
-  install -o root -g root -m 440 "$tmp" "$sudoers"
-  rm -f "$tmp"
+  install -o root -g root -m 440 "$stage/sudoers" "$sudoers"
   # A file read after this one can override it (the last matching rule wins). Check what is in effect now.
   say "In effect now:"
   warnings

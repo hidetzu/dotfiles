@@ -29,15 +29,40 @@ if grep -q 'refusing --apply with uncommitted changes' <<<"$out" && ! id roles-l
 out=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --aply 2>&1 || true)
 grep -q 'unknown argument --aply' <<<"$out" && pass "an unknown argument is refused" || fail "typo: $out"
 
+# refusals come before any change: a differing sudoers file, or /etc/sudoers not reading /etc/sudoers.d
+echo '# someone else' > /etc/sudoers.d/roles-ledger && chmod 440 /etc/sudoers.d/roles-ledger
+out=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply 2>&1 || true)
+if grep -q 'refusing to replace' <<<"$out" && ! id roles-ledger >/dev/null 2>&1 && [ ! -e /usr/local/lib/roles-ledger ]; then
+  pass "a differing sudoers file stops --apply before anything changes"; else fail "half done: $out"; fi
+rm /etc/sudoers.d/roles-ledger
+cp /etc/sudoers /tmp/sudoers.keep && sed -i 's|^@includedir /etc/sudoers.d|#nothing|' /etc/sudoers
+out=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply 2>&1 || true)
+grep -q 'does not read /etc/sudoers.d' <<<"$out" && ! id roles-ledger >/dev/null 2>&1 && pass "a sudoers that skips sudoers.d is refused" || fail "includedir: $out"
+cp /tmp/sudoers.keep /etc/sudoers
+
 dry=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh")
 if [ ! -e /var/lib/roles-ledger ] && ! id roles-ledger >/dev/null 2>&1 && grep -q '^Dry run' <<<"$dry"; then pass "without --apply nothing changes"; else fail "the dry run changed something"; fi
 
-SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply >/dev/null
-SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply >/dev/null && pass "--apply runs twice" || fail "--apply did not run twice"
+grep -q 'Nothing installed yet' <<<"$dry" && pass "the first dry run says nothing is installed" || fail "first: $dry"
+first=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply)
+grep -q WARNING <<<"$first" && fail "a clean install warns: $first" || pass "a clean install warns about nothing"
+head=$(git -c safe.directory='*' -C "$src" rev-parse HEAD)
+[ "$(cat /usr/local/lib/roles-ledger/INSTALLED)" = "$head" ] && pass "the installed commit is recorded" || fail "INSTALLED: $(cat /usr/local/lib/roles-ledger/INSTALLED)"
+again=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply) && pass "--apply runs twice" || fail "--apply did not run twice"
+grep -q "Installed now: $head" <<<"$again" && pass "the next run names what is installed" || fail "again: $again"
+
+# what makes the password no wall is warned about, also when it shares a line with inbox-user
+echo 'owner ALL=(roles-ledger) NOPASSWD: /usr/local/lib/roles-ledger/inbox-user, /usr/local/lib/roles-ledger/inbox-admin' > /etc/sudoers.d/zz-extra
+out=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh")
+grep -q 'inbox-admin' <<<"$(grep -A1 'password-free rules besides inbox-user' <<<"$out")" && pass "another password-free command on the same line is warned about" || fail "others: $out"
+echo 'Defaults:owner !authenticate' > /etc/sudoers.d/zz-extra
+grep -q '!authenticate' <<<"$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh")" && pass "!authenticate is warned about" || fail "no !authenticate warning"
+rm /etc/sudoers.d/zz-extra
 
 echo '# changed' >> /etc/sudoers.d/roles-ledger
 out=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply 2>&1 || true)
-grep -q 'refusing to replace' <<<"$out" && pass "a changed sudoers file is not replaced without --force" || fail "sudoers: $out"
+sum=$(sha256sum /usr/local/lib/roles-ledger/inbox.mjs)
+grep -q 'refusing to replace' <<<"$out" && [ "$(sha256sum /usr/local/lib/roles-ledger/inbox.mjs)" = "$sum" ] && pass "a changed sudoers file is not replaced without --force" || fail "sudoers: $out"
 SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply --force >/dev/null
 out=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply 2>&1)
 grep -q 'exists and differs' <<<"$out" && fail "--force did not restore it" || pass "--force restores it"
