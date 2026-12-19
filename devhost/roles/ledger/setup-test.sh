@@ -169,6 +169,14 @@ grep -q '^stopped alpha' <<<"$out" && pass "a session may stop its project" || f
 [ "$(stat -c '%U:%G %a' /usr/local/lib/roles-ledger/roles-inbox)" = "root:root 755" ] && pass "the sessions' entry is root's" || fail "roles-inbox: $(stat -c '%U:%G %a' /usr/local/lib/roles-ledger/roles-inbox)"
 out=$(as_owner "/usr/local/lib/roles-ledger/roles-inbox stops" 2>&1 || true)
 grep -q '^alpha' <<<"$out" && pass "a session reads the ledger through roles-inbox" || fail "roles-inbox stops: $out"
+# a "sudo" the session put early in PATH does not run behind the allowed path
+mkdir -p /tmp/evil && printf '#!/bin/sh\ntouch /tmp/evil/ran\n' > /tmp/evil/sudo && chmod 755 /tmp/evil/sudo && chmod 777 /tmp/evil
+out=$(as_owner "PATH=/tmp/evil:\$PATH /usr/local/lib/roles-ledger/roles-inbox stops" 2>&1 || true)
+if [ ! -e /tmp/evil/ran ] && grep -q '^alpha' <<<"$out"; then pass "roles-inbox runs the real sudo, whatever PATH says"; else fail "evil sudo ran or stops failed: $out"; fi
+# arguments pass through unchanged: a name with spaces and quotes comes back the same as through inbox-user
+via=$(as_owner "/usr/local/lib/roles-ledger/roles-inbox stop 'two words \"quoted\"' --reason x" 2>&1 || true)
+direct=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user stop 'two words \"quoted\"' --reason x" 2>&1 || true)
+if grep -q 'two words "quoted" is not a project' <<<"$via" && [ "$via" = "$direct" ]; then pass "roles-inbox passes its arguments as they are"; else fail "arguments: $via / $direct"; fi
 out=$(as_owner "/usr/local/lib/roles-ledger/roles-inbox resume alpha" 2>&1 || true)
 grep -q "resume is the owner's" <<<"$out" && pass "roles-inbox is only inbox-user: resume is still refused" || fail "roles-inbox resume: $out"
 out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user resume alpha" 2>&1 || true)

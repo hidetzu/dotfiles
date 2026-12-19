@@ -91,6 +91,15 @@ const queueTool = () => {
   }
   return `${slash(inboxCommand(here)[1])}; run it with node`;
 };
+// A settings file copied before the entry existed does not allow it: the session would then be asked every time.
+// Told at the start, so the owner sees the missing line instead of a stream of prompts.
+const entryAllowed = (file) => {
+  if (!ledgerInstalled() || engine !== "claude") return;
+  const rule = `Bash(${sessionEntry()}:*)`;
+  let allow = [];
+  try { allow = JSON.parse(readFileSync(file, "utf8")).permissions?.allow ?? []; } catch { /* absent or checked by settingsFor */ }
+  if (!allow.includes(rule)) note(`${slash(file)} does not allow ${rule}, so each inbox call will ask. Add it to allow`);
+};
 
 if (role === "intake") {
   const rules = slash(join(here, "roles.md"));
@@ -101,6 +110,7 @@ if (role === "intake") {
     + `The request queue tool is ${inbox}. Run its projects command to see the projects. Then wait for the owner.`;
   const args = ["-n", "intake", "--model", model || "sonnet", ...withRemote("intake"),
     ...settingsFor(join(home, "intake.settings.json")), prompt];
+  entryAllowed(join(home, "intake.settings.json"));
   if (dry) {
     console.log(`directory: ${work} (the intake session belongs to no project)`);
     console.log(`command:   claude ${args.map((a) => JSON.stringify(a)).join(" ")}`);
@@ -142,6 +152,7 @@ const prompt = `You are the ${role} session, named ${name}. Read the file ${rule
 
 if (project.startsWith(".")) die("the project name may not start with a dot. Give another with --project");
 const settings = settingsFor(join(home, "projects", project, `${role}.settings.json`));
+if (role === "pm") entryAllowed(join(home, "projects", project, `${role}.settings.json`));
 const args = engine === "claude" ? ["-n", name, ...withRemote(name), ...settings, prompt]
   : role === "reviewer" ? ["--sandbox", "read-only", prompt]
   : [prompt];

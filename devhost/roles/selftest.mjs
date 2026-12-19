@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const script = (file) => fileURLToPath(new URL(file, import.meta.url));
@@ -61,7 +61,19 @@ try {
       assert.ok(out.stdout.includes("request queue tool is the command `" + join(lib, "roles-inbox") + "` (the ledger; give it the inbox arguments, and never type sudo yourself)"), out.stdout);
       assert.doesNotMatch(out.stdout, /inbox\.mjs|sudo -n/);
     }
-    ok("with the ledger installed, pm and intake are told its root entry (no sudo to type), and a missing entry stops the start");
+    // a settings file copied before the entry existed: the start says so (and still starts)
+    const pmSettings = join(top, "config", "roles", "projects", "日本語フォルダ", "pm.settings.json");
+    mkdirSync(dirname(pmSettings), { recursive: true });
+    writeFileSync(pmSettings, JSON.stringify({ permissions: { allow: [], deny: [] } }));
+    let out = dryAs("pm");
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stderr, /pm\.settings\.json does not allow Bash\(.*ledger-lib\/roles-inbox:\*\), so each inbox call will ask/);
+    writeFileSync(pmSettings, JSON.stringify({ permissions: { allow: [`Bash(${join(lib, "roles-inbox")}:*)`], deny: [] } }));
+    out = dryAs("pm");
+    assert.doesNotMatch(out.stderr, /does not allow/);
+    assert.doesNotMatch(dryAs("reviewer").stderr, /does not allow/, "reviewer does not use the queue");
+    rmSync(join(top, "config", "roles", "projects"), { recursive: true });
+    ok("with the ledger installed, pm and intake are told its root entry (no sudo to type), a missing entry stops the start, and settings that do not allow it are pointed out");
   }
   assert.match(run("start-role.mjs", "intake", "--model", "opus", "--remote", "--dry-run").stdout, /"--model" "opus" "--remote-control" "intake"/);
   // start-roles opens one WezTerm tab per role through `wezterm cli`; a stand-in wezterm records what it was asked
@@ -251,6 +263,10 @@ if (sub === "list") {
   // This checks the words of the rules, not that Claude Code matches them.
   const own = { pm: [], dispatcher: ["Bash(gh pr merge*)"], reviewer: ["Bash(git push*)", "Bash(git commit*)", "Bash(gh pr merge*)"],
     intake: ["Bash(git push*)", "Bash(git commit*)", "Bash(gh pr merge*)", "Edit(//**)"] };
+  const { INBOX_LEDGER_WRAPPER: _w, ...noSeam } = process.env;
+  const entry = execFileSync(process.execPath, ["--input-type=module", "-e",
+    `import { sessionEntry } from ${JSON.stringify(script("ledger.mjs"))}; console.log(sessionEntry())`], { encoding: "utf8", env: noSeam }).trim();
+  assert.equal(entry, "/usr/local/lib/roles-ledger/roles-inbox");
   const denyOf = (role) => JSON.parse(readFileSync(script(`settings/${role}.settings.json`), "utf8")).permissions;
   const shared = denyOf("pm").deny;
   for (const rule of ["Bash(git push * --force*)", "Bash(git push * main)", "Bash(git -C * push*)",
@@ -259,7 +275,9 @@ if (sub === "list") {
   }
   for (const [role, extra] of Object.entries(own)) {
     const permissions = denyOf(role);
-    assert.deepEqual(permissions.allow, ["Bash(/usr/local/lib/roles-ledger/roles-inbox:*)"], `${role}: the template approves only the ledger's entry`);
+    // pm and intake use the queue, and only they allow the ledger's entry: the very path ledger.mjs tells sessions
+    assert.deepEqual(permissions.allow, ["pm", "intake"].includes(role) ? [`Bash(${entry}:*)`] : [],
+      `${role}: the template approves only the ledger's entry, and only for pm and intake`);
     assert.deepEqual(permissions.deny.filter((r) => !extra.includes(r)), shared, `${role}: the shared denies differ from pm's`);
     for (const rule of extra) assert.ok(permissions.deny.includes(rule), `${role} lacks ${rule}`);
     assert.equal(new Set(permissions.deny).size, permissions.deny.length, `${role} repeats a rule`);
