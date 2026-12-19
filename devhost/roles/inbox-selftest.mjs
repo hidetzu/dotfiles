@@ -658,7 +658,8 @@ try {
     assert.ok(run(["next", "--target", "owner"], { env: e }).stdout, "the owner queue is not stopped, even by --all");
     assert.match(run(["watch", "--target", "owner", "--once"], { env: e }).stdout, /^(?!stopped)/, "nor is its watch");
     assert.match(run(["stops"], { env: e }).stdout, /^all\t.*\teverything\nalpha\t.*\towner looks at it$/m);
-    assert.match(run(["stop", "alpha", "--reason", "x".repeat(500)], { env: e }).stdout, /^already alpha is stopped .* \(owner looks at it\)/, "a second stop keeps the first reason");
+    assert.match(run(["stop", "alpha", "--reason", "x".repeat(500)], { env: e }).stdout, /^already alpha is stopped .* \(owner looks at it\)/, "a second stop says the first reason");
+    assert.match(run(["stops"], { env: e }).stdout, /^alpha\t\S+\towner looks at it$/m, "a second stop keeps the first reason in the database");
     r = run(["stop", "beta", "--reason", "y".repeat(500)], { env: e });
     assert.match(run(["stops"], { env: e }).stdout, new RegExp(`^beta\\t[^\\t]+\\t${"y".repeat(200)}$`, "m"), "a reason is cut to 200 characters");
     ok("one project stops alone; --all stops every project; the owner queue stays open");
