@@ -305,7 +305,8 @@ if (sub === "list") {
   const denyOf = (role) => JSON.parse(readFileSync(script(`settings/${role}.settings.json`), "utf8")).permissions;
   const shared = denyOf("pm").deny;
   for (const rule of ["Bash(git push * --force*)", "Bash(git push * main)", "Bash(git -C * push*)",
-    "Bash(gh pr merge --admin*)", "Bash(gh api *merge*)", "Edit(~/dotfiles/**)"]) {
+    "Bash(gh pr merge --admin*)", "Bash(gh pr merge --auto*)", "Bash(gh pr merge * --auto*)",
+    "Bash(gh api *merge*)", "Edit(~/dotfiles/**)"]) {
     assert.ok(shared.includes(rule), `pm lacks ${rule}`);
   }
   for (const [role, extra] of Object.entries(own)) {

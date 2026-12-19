@@ -136,7 +136,7 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
   - `git -C`、`--git-dir`、`--work-tree`、`-c` を挟んだ push（この形はほかの規則に当たらないため、まとめて止める。push は clone の中で `git push …` と書く）
   - `main` と `master` への push（`-u` つき、`feat:main` の形も）
   - リモートのブランチの削除（`--delete`、`-d` の形。`:ブランチ` の形は止められない。下を参照）
-  - `gh pr merge --admin`、`gh api` でのマージと `DELETE`、`gh repo delete`
+  - `gh pr merge --admin`、自動マージの予約（`gh pr merge --auto`）、`gh api` でのマージと `DELETE`、`gh repo delete`
   - 決まりのファイルの書き換え：`~/dotfiles`、`~/.claude/roles` のスクリプトと設定、`~/.claude` の `settings.json`・`settings.local.json`・`CLAUDE.md`・`skills`・`commands`・`agents`・`hooks`
 - 役ごとに足す `deny`：dispatcher はマージ。reviewer は push、commit、マージ。intake は push、commit、マージと、どこのファイルの書き換えも（`Edit(//**)`）。
 - パスの規則は `Edit(…)` だけで書く。Claude Code は `Write(パス)` の規則を照合せず、起動時に警告を出す（`Edit(…)` がファイルを書く道具すべてにかかる）。`~/` はホーム、`//` は絶対パス。`./` や接頭辞のない相対パスは、どの階層にも当たるので使わない。
