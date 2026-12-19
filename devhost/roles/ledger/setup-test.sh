@@ -93,6 +93,25 @@ if grep -q '^register {"name":"alpha"' <<<"$out" && grep -q '^trust owner rows: 
   && ! marked && [ "$(ledger_items)" = 0 ]; then
   pass "the migration dry run shows the plan and its sha256, and changes nothing"; else fail "migrate dry: $out"; fi
 
+# a process of the owner's whose fds the owner cannot read (setgid makes it not dumpable): passed over unless it could
+# be inbox. Each stand-in writes its own pid (not sudo's) so the control below looks at the right process.
+mkdir -p /opt/sg && cp /usr/bin/sleep /usr/bin/node /opt/sg/ && chgrp nobody /opt/sg/sleep /opt/sg/node && chmod g+s /opt/sg/sleep /opt/sg/node
+stand_in() { rm -f /tmp/stand-in.pid; sudo -u owner bash -c "echo \$\$ > /tmp/stand-in.pid; $1" </dev/null >/dev/null 2>&1 & for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s /tmp/stand-in.pid ] && break; sleep 0.2; done; sleep 0.5; cat /tmp/stand-in.pid; }
+stop_in() { kill "$1" 2>/dev/null || true; for _ in 1 2 3 4 5; do [ -d "/proc/$1" ] || break; sleep 0.2; done; }
+g=$(stand_in 'exec /opt/sg/sleep 30')
+sudo -u owner find "/proc/$g/fd" -maxdepth 1 >/dev/null 2>&1 && fail "the setgid stand-in $g is readable; the checks below prove nothing"
+out=$(SUDO_USER=owner bash "$migrate" 2>&1 || true)
+stop_in "$g"
+if grep -q '^plan sha256: ' <<<"$out" && ! grep -q 'Open now' <<<"$out"; then pass "an unreadable process that could not be inbox is passed over"; else fail "unreadable sleep: $out"; fi
+g=$(stand_in 'exec -a inbox.mjs /opt/sg/sleep 30')
+out=$(SUDO_USER=owner bash "$migrate" 2>&1 || true)
+stop_in "$g"
+grep -q "Open now in process(es) .*$g could not be read" <<<"$out" && pass "an unreadable process whose command line names inbox.mjs counts" || fail "unreadable inbox.mjs: $out"
+g=$(stand_in 'exec 3</home/owner/.claude/roles/queue/queue.db; exec /opt/sg/node -e "setTimeout(() => {}, 30000)"')
+out=$(SUDO_USER=owner bash "$migrate" 2>&1 || true)
+stop_in "$g"
+grep -q "Open now in process(es) .*$g could not be read; ps -p .*$g" <<<"$out" && pass "an unreadable node process counts, and the message gives ps a pid list" || fail "unreadable node: $out"
+
 # anything holding the old queue open stops it, after the mark: the mark is taken back
 sudo -u owner bash -c 'exec 3</home/owner/.claude/roles/queue/queue.db; sleep 30' & holder=$!
 sleep 1

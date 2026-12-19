@@ -139,4 +139,6 @@ if $apply; then
   warnings
 fi
 
-say "Next: roles-admin register <work directory> for each project. The current queue is not moved by this script."
+say "Next: if ~/.claude/roles/config.json exists, move that queue with migrate-arch.sh (it registers the projects too;"
+say "      add --from \$CLAUDE_CONFIG_DIR/roles if Claude Code runs with CLAUDE_CONFIG_DIR)."
+say "      Otherwise: roles-admin register <work directory> for each project."

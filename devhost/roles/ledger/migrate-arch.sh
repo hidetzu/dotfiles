@@ -56,14 +56,29 @@ cleanup() { rm -r "$stage"; asowner rm -r "$otmp"; }
 trap cleanup EXIT
 
 # Anything of the owner's holding the old queue open could write after the copy, and a row would be lost or handled
-# twice. Looked for as the owner (root may not read other users' fds in a container); a process whose fds cannot be
-# read while it still runs stops it, since "not seen" is not "not open".
+# twice. Looked for as the owner (root may not read other users' fds in a container).
+# Some of the owner's processes guard their fds even from the owner (sshd-session, gpg-agent, systemd --user: they
+# are not dumpable). An unreadable process still counts when it could be inbox: its comm is node (node-MainThread in
+# newer node), its command line names inbox.mjs, or its comm cannot be read either ("not seen" is not "not open").
+# Other unreadable processes are passed over. Prints "<pid> open" or "<pid> unreadable", one per line.
 holders() {
   asowner bash -c 'for p in /proc/[0-9]*; do
       [ -O "$p" ] || continue
-      if out=$(find "$p/fd" -maxdepth 1 -lname "$1*" 2>/dev/null); then [ -z "$out" ] || echo "${p#/proc/}"
-      elif [ -d "$p" ]; then echo "unreadable:${p#/proc/}"; fi
-    done' _ "$old/queue/queue.db" | tr '\n' ' '
+      if out=$(find "$p/fd" -maxdepth 1 -lname "$1*" 2>/dev/null); then [ -z "$out" ] || echo "${p#/proc/} open"
+      elif [ -d "$p" ]; then
+        comm=$(cat "$p/comm" 2>/dev/null) || comm=""
+        cmd=$(tr "\0" " " < "$p/cmdline" 2>/dev/null) || cmd=""
+        case "$comm" in ""|node|node-*) echo "${p#/proc/} unreadable"; continue ;; esac
+        case "$cmd" in *inbox.mjs*) echo "${p#/proc/} unreadable" ;; esac
+      fi
+    done' _ "$old/queue/queue.db"
+}
+# "process(es) 12 34 (34 could not be read; ps -p 12,34)"
+describe() {
+  local pids unread
+  pids=$(cut -d' ' -f1 <<<"$1" | paste -sd' ')
+  unread=$(awk '$2 == "unreadable" { print $1 }' <<<"$1" | paste -sd' ')
+  printf 'process(es) %s (%sps -p %s)' "$pids" "${unread:+$unread could not be read; }" "${pids// /,}"
 }
 
 # Everything is read as the owner, with the ledger's root-owned code, and written by root into its own folder.
@@ -109,7 +124,7 @@ if ! $apply; then
   make_plan
   say "$plan"
   say "plan sha256: $sum"
-  [ -z "$open" ] || say "Open now in process(es) $open(ps -p ...): stop them before --apply."
+  [ -z "$open" ] || say "Open now in $(describe "$open"): stop them before --apply."
   say "Dry run. Nothing changed. Stop the role sessions and slack-watch, read the plan, then: sudo bash $0${old:+ --from $old} --apply $sum"
   exit 0
 fi
@@ -129,7 +144,7 @@ trap 'rollback; cleanup' EXIT
 { [ -f "$mark" ] && cat "$mark"; printf '%s\n' "$old"; } > "$stage/moved"
 install -o root -g root -m 644 "$stage/moved" "$mark"
 open=$(holders)
-[ -z "$open" ] || die "the old queue is open in process(es) $open(ps -p ...). Stop the role sessions and slack-watch first"
+[ -z "$open" ] || die "the old queue is open in $(describe "$open"). Stop the role sessions and slack-watch first"
 make_plan
 [ "$sum" = "$want" ] || die "the plan changed since the dry run (sha256 $sum, not $want). Read it again"
 for json in "${exports[@]}"; do printf '%s\n' "$json" | sudo -u "$user" "$lib/inbox-admin" register >/dev/null; done
