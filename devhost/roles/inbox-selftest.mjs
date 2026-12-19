@@ -732,6 +732,18 @@ try {
     ok("registering again replaces the project, and its old repositories stop routing");
   }
 
+  // after the queue moved to the ledger, the old place refuses every command
+  {
+    writeFileSync(join(home, "MOVED"), "to /var/lib/roles-ledger on 2026-12-19");
+    for (const args of [["list"], ["next", "--target", "alpha"], ["stop", "alpha", "--reason", "x"]]) {
+      const r = spawnSync(process.execPath, [inboxJs, ...args], { cwd: top, encoding: "utf8", env: { ...process.env, INBOX_HOME: home } });
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /the queue moved to the ledger \(to \/var\/lib\/roles-ledger on 2026-12-19\)\. Use roles-inbox/);
+    }
+    rmSync(join(home, "MOVED"));
+    ok("once the queue has moved, the old place refuses every command and says where it went");
+  }
+
   // the log has one line per change and never a body
   const lines = readFileSync(join(home, "queue", "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   for (const event of ["add", "next", "done", "route", "escalate", "release", "lease-expired", "answer", "task-new", "task-attach", "task-set", "task-check", "task-criterion", "stop"]) {

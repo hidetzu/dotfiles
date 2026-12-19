@@ -33,9 +33,13 @@
 1. `sudo pacman -S nodejs`（`/usr/bin/node`。mise の node はホームの中なので、`roles-ledger` から動かせない）
 2. `sudo bash ~/dotfiles/devhost/roles/ledger/setup-arch.sh`：何をするかと、写すファイルの commit と sha256、警告を出す（何も変えない）
 3. 前回からの `devhost/roles/` の差分を読み、よければ `--apply` を付けて流す。`/etc/sudoers.d/roles-ledger` が違っていれば断るので、差分を読んで `--force` を足す
-4. `roles-admin register <作業フォルダ>` を案件ごとに
-
-今のキュー（`~/.claude/roles/queue/`）の移し方と、`start-role` と `slack-watch` を `roles-inbox` に切り替えることは、別の PR。
+4. 今のキュー（`~/.claude/roles/`）がないときだけ、`roles-admin register <作業フォルダ>` を案件ごとに打ち、6 へ。今のキューがあるときは、4 を飛ばして 5（`register` が台帳にキューを作ると、5 が断る）
+5. 役のセッションと `slack-watch` を止め、`sudo bash ~/dotfiles/devhost/roles/ledger/migrate-arch.sh` で何を移すかを見る（何も変えない）。よければ `--apply` を付けて流す。
+   - 今のキュー（`~/.claude/roles/queue/queue.db`、SQLite の backup で写す）と `log.jsonl` を台帳に写し、`config.json` の作業フォルダを 1 つずつ登録する（4 の登録はこれで済む。あとで足す案件は `roles-admin register`）。
+   - `~/.claude/roles/MOVED` を書く。そこから先、`~/.claude/roles` の `inbox.mjs` は断る（写したあとに古いほうへ書く事故を防ぐ）。古いファイルは消さない。台帳を使い始める前なら、`MOVED` を消せば元に戻る。
+   - 台帳にキューがもうあるとき、`MOVED` がもうあるときは、何もせず断る。
+   - `config.json` の `slack` の節は、古い `config.json` に残る（`slack-watch` がそこを読む）。
+6. 役のセッションと `slack-watch` を起動し直す。`start-role` と `slack-watch` は、`/usr/local/lib/roles-ledger/inbox-user` があれば、`inbox.mjs` の代わりに `sudo -n -u roles-ledger …/inbox-user` を使う（`ledger.mjs`）。`INBOX_HOME` を与えたとき（自己テスト）は、今までどおり `inbox.mjs`。
 
 ## 確かめ
 

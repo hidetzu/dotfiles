@@ -43,6 +43,20 @@ try {
   assert.equal(intakeDry.status, 0, intakeDry.stderr);
   assert.match(intakeDry.stdout, /"-n" "intake" "--model" "sonnet" "You are the intake session/);
   assert.match(intakeDry.stdout, /request queue tool is .*inbox\.mjs/);
+  // once the ledger is installed, sessions are told its wrapper instead of inbox.mjs
+  {
+    const fake = join(top, "inbox-user");
+    writeFileSync(fake, "");
+    const { INBOX_HOME: _h, ...rest } = env;
+    const ledgerEnv = { ...rest, CLAUDE_CONFIG_DIR: join(top, "config"), INBOX_LEDGER_WRAPPER: fake };
+    for (const role of ["pm", "intake"]) {
+      const out = spawnSync(process.execPath, [script("start-role.mjs"), role, "--dry-run"], { cwd: work, encoding: "utf8", env: ledgerEnv });
+      assert.equal(out.status, 0, out.stderr);
+      assert.ok(out.stdout.includes("request queue tool is the command `sudo -n -u roles-ledger " + fake + "`"), out.stdout);
+      assert.doesNotMatch(out.stdout, /inbox\.mjs/);
+    }
+    ok("with the ledger installed, pm and intake are told its wrapper, not inbox.mjs");
+  }
   assert.match(run("start-role.mjs", "intake", "--model", "opus", "--remote", "--dry-run").stdout, /"--model" "opus" "--remote-control" "intake"/);
   assert.match(run("start-role.mjs", "intake", "codex", "--dry-run").stderr, /need claude/);
   assert.match(run("start-role.mjs", "intake", "--project", "x", "--dry-run").stderr, /no project/);

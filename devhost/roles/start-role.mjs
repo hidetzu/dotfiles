@@ -30,6 +30,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inboxCommand } from "./ledger.mjs";
 import { projectName, readRepos, UNSAFE } from "./repos.mjs";
 
 const die = (why) => { process.stderr.write(`start-role: ${why}\n`); process.exit(1); };
@@ -81,13 +82,19 @@ const settingsFor = (file) => {
   return ["--settings", slash(file)];
 };
 
+// What a session is told to run for `inbox`: the ledger's wrapper once installed, else inbox.mjs with node.
+const queueTool = () => {
+  const [cmd, ...args] = inboxCommand(here);
+  return cmd === process.execPath ? `${slash(args[0])}; run it with node` : `the command \`${[cmd, ...args].join(" ")}\` (the ledger; give it the inbox arguments)`;
+};
+
 if (role === "intake") {
   const rules = slash(join(here, "roles.md"));
-  const inbox = slash(join(here, "inbox.mjs"));
+  const inbox = queueTool();
   if (!existsSync(rules)) die(`${rules} is missing. Run make deploy again`);
   if (/["%]/.test(rules + inbox)) die("a path holds a quote or a percent sign");
   const prompt = `You are the intake session, named intake. Read the file ${rules} and act only as that role (its intake section). `
-    + `The request queue tool is ${inbox}; run it with node. Run its projects command to see the projects. Then wait for the owner.`;
+    + `The request queue tool is ${inbox}. Run its projects command to see the projects. Then wait for the owner.`;
   const args = ["-n", "intake", "--model", model || "sonnet", ...withRemote("intake"),
     ...settingsFor(join(home, "intake.settings.json")), prompt];
   if (dry) {
@@ -127,7 +134,7 @@ const prompt = `You are the ${role} session, named ${name}. Read the file ${rule
   + (role === "reviewer"
     ? "Wait until you are asked to review a PR."
     : "Read your handoff state if there is one, report the current state in three lines, then wait."
-      + (role === "pm" ? ` The request queue tool is ${slash(join(here, "inbox.mjs"))}; run it with node and follow the queue section of roles.md.` : ""));
+      + (role === "pm" ? ` The request queue tool is ${queueTool()}; follow the queue section of roles.md.` : ""));
 
 if (project.startsWith(".")) die("the project name may not start with a dot. Give another with --project");
 const settings = settingsFor(join(home, "projects", project, `${role}.settings.json`));

@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inboxCommand } from "./ledger.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const home = process.env.INBOX_HOME ?? join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "roles");
@@ -47,7 +48,8 @@ const MAX_PAGES = 50;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // inbox has no use for the token or the API address, so it does not get them.
 const { SLACK_USER_TOKEN: _token, SLACK_API_BASE: _base, ...childEnv } = process.env;
-const inbox = (args, input) => spawnSync(process.execPath, [join(here, "inbox.mjs"), ...args], { input, encoding: "utf8", env: childEnv });
+const [inboxCmd, ...inboxArgs] = inboxCommand(here);
+const inbox = (args, input) => spawnSync(inboxCmd, [...inboxArgs, ...args], { input, encoding: "utf8", env: childEnv });
 
 // One API call. 429 waits for Retry-After and tries again, three times at most.
 const call = async (params) => {

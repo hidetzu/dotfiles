@@ -79,6 +79,11 @@ if (OWNER_ONLY.has(command) && process.env.INBOX_MODE === "user") {
   die(`${command} is the owner's: run roles-admin ${command} at a terminal (it asks for the sudo password)`);
 }
 
+// After the queue moved to the ledger (ledger/migrate-arch.sh), the old place refuses, so nothing writes to a copy
+// nobody reads any more.
+if (existsSync(join(home, "MOVED"))) {
+  die(`the queue moved to the ledger (${readFileSync(join(home, "MOVED"), "utf8").trim()}). Use roles-inbox`);
+}
 const configFile = join(home, "config.json");
 if (!existsSync(configFile)) die(`${configFile} is missing. It lists "projects": [work directories]`);
 let config;

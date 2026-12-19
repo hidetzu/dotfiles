@@ -73,6 +73,24 @@ gpasswd -d owner docker >/dev/null
 [ "$(stat -c '%U %a' /var/lib/roles-ledger)" = "roles-ledger 700" ] && pass "the data directory is the ledger's alone" || fail "data directory: $(stat -c '%U %a' /var/lib/roles-ledger)"
 [ "$(stat -c '%U %a' /usr/local/lib/roles-ledger/inbox.mjs)" = "root 644" ] && pass "the code is root's" || fail "code: $(stat -c '%U %a' /usr/local/lib/roles-ledger/inbox.mjs)"
 
+# moving the owner's queue into the ledger: dry run first, then once, then never again
+as_home() { sudo -u owner -H bash -c "cd ~ && $1"; }
+as_home "mkdir -p ~/.claude/roles && printf '%s' '{\"projects\":[\"/home/owner/work/alpha\"],\"slack\":{\"user\":\"UME\"}}' > ~/.claude/roles/config.json"
+as_home "printf '%s' '{\"items\":[{\"source\":\"slack\",\"key\":\"m1\",\"trust\":\"listed\",\"body\":\"https://github.com/acme/alpha-app/issues/9\"}]}' | node $src/devhost/roles/inbox.mjs add" >/dev/null
+migrate="$src/devhost/roles/ledger/migrate-arch.sh"
+out=$(SUDO_USER=owner bash "$migrate" 2>&1 || true)
+if grep -q 'register 1 project' <<<"$out" && [ ! -e /home/owner/.claude/roles/MOVED ] && [ ! -e /var/lib/roles-ledger/queue/queue.db ]; then
+  pass "the migration dry run changes nothing"; else fail "migrate dry: $out"; fi
+out=$(SUDO_USER=owner bash "$migrate" --apply 2>&1 || true)
+grep -q '^Moved' <<<"$out" && pass "the migration runs" || fail "migrate: $out"
+out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user list" 2>&1 || true)
+grep -q 'alpha' <<<"$out" && pass "the moved row is in the ledger" || fail "after migrate: $out"
+[ "$(stat -c '%U %a' /var/lib/roles-ledger/queue/queue.db)" = "roles-ledger 600" ] && pass "the moved queue is the ledger's alone" || fail "queue.db: $(stat -c '%U %a' /var/lib/roles-ledger/queue/queue.db)"
+out=$(as_home "node $src/devhost/roles/inbox.mjs list" 2>&1 || true)
+grep -q 'the queue moved to the ledger' <<<"$out" && pass "the old place refuses after the move" || fail "old: $out"
+out=$(SUDO_USER=owner bash "$migrate" --apply 2>&1 || true)
+grep -q 'already moved' <<<"$out" && pass "the migration does not run twice" || fail "twice: $out"
+
 # registering as the owner needs the password; with it, the ledger learns alpha without reading the home directory
 json=$(as_owner "node $src/devhost/roles/repos.mjs export /home/owner/work/alpha")
 if as_owner "printf '%s' '$json' | sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-admin register" >/dev/null 2>&1; then
