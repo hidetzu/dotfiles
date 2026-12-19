@@ -141,6 +141,7 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 - 役ごとに足す `deny`：dispatcher はマージ。reviewer は push、commit、マージ。intake は push、commit、マージと、どこのファイルの書き換えも（`Edit(//**)`）。
 - パスの規則は `Edit(…)` だけで書く。Claude Code は `Write(パス)` の規則を照合せず、起動時に警告を出す（`Edit(…)` がファイルを書く道具すべてにかかる）。`~/` はホーム、`//` は絶対パス。`./` や接頭辞のない相対パスは、どの階層にも当たるので使わない。
 - Claude Code の説明では、`deny` はどの設定ファイルの `allow` より強い。この雛形で測ったのは、同じファイルの中で `deny` が勝つことだけ。
+- コピーした設定が自動マージの予約（`gh pr merge --auto*`、`gh pr merge * --auto*`）を deny していなければ、起動のときに知らせる（止めない）。雛形が変わったら、コピーした設定にも足す。
 - ファイルがなければ「前もっての許可なし」と 1 行出して起動する。読めない、または JSON のオブジェクトでなければ起動しない。codex は読まない（allow も deny も効かない）。
 
 ⚠ **`deny` はコマンドの文字との照合で、壁としては完全ではない。** 測って分かった穴が 2 つある。

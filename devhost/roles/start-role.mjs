@@ -100,6 +100,16 @@ const entryAllowed = (file) => {
   try { allow = JSON.parse(readFileSync(file, "utf8")).permissions?.allow ?? []; } catch { /* absent or checked by settingsFor */ }
   if (!allow.includes(rule)) note(`${slash(file)} does not allow ${rule}, so each inbox call will ask. Add it to allow`);
 };
+// The templates deny scheduling an auto-merge, which would merge before CI ends. A copy made before they did lacks it.
+// Told, not refused: the copy is the owner's, and the rule against --auto still holds in roles.md.
+const AUTO = ["Bash(gh pr merge --auto*)", "Bash(gh pr merge * --auto*)"];
+const autoDenied = (file) => {
+  if (engine !== "claude") return;
+  let deny;
+  try { deny = JSON.parse(readFileSync(file, "utf8")).permissions?.deny ?? []; } catch { return; /* absent or checked by settingsFor */ }
+  const missing = AUTO.filter((rule) => !deny.includes(rule));
+  if (missing.length) note(`${slash(file)} does not deny ${missing.join(" and ")}: it was copied before the templates did. Add them to deny`);
+};
 
 if (role === "intake") {
   const rules = slash(join(here, "roles.md"));
@@ -111,6 +121,7 @@ if (role === "intake") {
   const args = ["-n", "intake", "--model", model || "sonnet", ...withRemote("intake"),
     ...settingsFor(join(home, "intake.settings.json")), prompt];
   entryAllowed(join(home, "intake.settings.json"));
+  autoDenied(join(home, "intake.settings.json"));
   if (dry) {
     console.log(`directory: ${work} (the intake session belongs to no project)`);
     console.log(`command:   claude ${args.map((a) => JSON.stringify(a)).join(" ")}`);
@@ -153,6 +164,7 @@ const prompt = `You are the ${role} session, named ${name}. Read the file ${rule
 if (project.startsWith(".")) die("the project name may not start with a dot. Give another with --project");
 const settings = settingsFor(join(home, "projects", project, `${role}.settings.json`));
 if (role === "pm") entryAllowed(join(home, "projects", project, `${role}.settings.json`));
+autoDenied(join(home, "projects", project, `${role}.settings.json`));
 const args = engine === "claude" ? ["-n", name, ...withRemote(name), ...settings, prompt]
   : role === "reviewer" ? ["--sandbox", "read-only", prompt]
   : [prompt];
