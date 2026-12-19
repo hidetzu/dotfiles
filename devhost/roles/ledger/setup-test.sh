@@ -182,7 +182,7 @@ grep -q "resume is the owner's" <<<"$out" && pass "roles-inbox is only inbox-use
 # a question with no row: through the entry, named after the caller's directory, queued once, and never as the owner's
 out=$(as_owner "INBOX_WHO=alpha-pm /usr/local/lib/roles-ledger/roles-inbox ask --reason 'split it?'" 2>&1 || true)
 again=$(as_owner "/usr/local/lib/roles-ledger/roles-inbox ask --reason 'split it?'" 2>&1 || true)
-trust=$(cd /var/lib/roles-ledger && node -e 'const {DatabaseSync}=require("node:sqlite");console.log(new DatabaseSync("queue/queue.db").prepare("SELECT target||\" \"||trust||\" \"||origin||\" \"||sender AS v FROM items WHERE key LIKE \"ask:%\"").all().map(r=>r.v).join(";"))')
+trust=$(cd /var/lib/roles-ledger && node -e 'const {DatabaseSync}=require("node:sqlite");console.log(new DatabaseSync("queue/queue.db").prepare("SELECT target, trust, origin, sender FROM items WHERE key LIKE ?").all("ask:%").map(r=>[r.target,r.trust,r.origin,r.sender].join(" ")).join(";"))')
 if grep -q '"from":"alpha"' <<<"$out" && grep -q '"again":true' <<<"$again" && [ "$trust" = "owner session alpha alpha-pm" ]; then
   pass "a session asks through roles-inbox: once, for its own project, as the session's words"; else fail "ask: $out / $again / $trust"; fi
 out=$(as_owner "/usr/local/lib/roles-ledger/roles-inbox ask --target alpha --reason x" 2>&1 || true)

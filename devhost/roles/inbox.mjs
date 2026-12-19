@@ -867,7 +867,8 @@ const commands = {
   // "session", so it never counts as the owner's say. origin is the caller's project, so answer goes back there.
   // The same question from the same project, while it still waits in the owner queue, is not queued twice: the key is
   // the project and the reason, so a session that asks in a loop fills nothing. Behind the ledger's wrapper the project
-  // comes from the caller's work directory only, because the answer goes back to it.
+  // comes from the caller's work directory, not from a flag, because the answer goes back to it. A session chooses its
+  // directory, so this closes one path and is no wall (say --to already lets a session name any project).
   ask() {
     const reason = flags.reason ?? die("give --reason TEXT");
     if (process.env.INBOX_MODE === "user" && flags.target) die("ask takes its project from the work directory it is run in: drop --target");
