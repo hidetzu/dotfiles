@@ -107,6 +107,8 @@ const autoDenied = (file) => {
   if (engine !== "claude") return;
   let deny;
   try { deny = JSON.parse(readFileSync(file, "utf8")).permissions?.deny ?? []; } catch { return; /* absent or checked by settingsFor */ }
+  // A copy that denies every gh pr merge (dispatcher, reviewer, intake) already stops --auto.
+  if (deny.includes("Bash(gh pr merge*)")) return;
   const missing = AUTO.filter((rule) => !deny.includes(rule));
   if (missing.length) note(`${slash(file)} does not deny ${missing.join(" and ")}: it was copied before the templates did. Add them to deny`);
 };
