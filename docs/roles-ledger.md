@@ -37,7 +37,7 @@
 5. 役のセッションと `slack-watch` を止め、`migrate-arch.sh` の前回からの差分を読む（`setup-arch.sh` と同じく、セッションが書ける場所にある）。`sudo bash ~/dotfiles/devhost/roles/ledger/migrate-arch.sh` が計画とその sha256 を出す（何も変えない）。
    - 計画は、台帳がこれから信じるものを出す：表ごとの行の数、`trust: owner` の行の数、止まっている案件、`leaseMinutes` と `seenDays`、登録する案件とそのリポジトリ。どれもセッションが書けたもの。**読んでから** `--apply <sha256>` を付けて流す。dry run のあとで計画が変われば、`--apply` は断る。
    - 古い `queue.db` は台帳に入れない。台帳のコード（`inbox import`）が、決まった表の行を列ごとに、空の台帳に写す。古いファイルにトリガーやビューなど、このコードが作らないものがあれば、全部断る。
-   - 古い `queue.db` を開いているプロセスがあれば断る（写したあとに古いほうへ書かれると、同じ行が二度扱われる）。
+   - 古い `queue.db` を開いているオーナーのプロセスがあれば断る（写したあとに古いほうへ書かれると、同じ行が二度扱われる）。オーナーからも開き方を読めないプロセス（`sshd-session`、`gpg-agent`、`systemd --user` など）は、inbox でありうるもの（node、コマンドラインに `inbox.mjs`、名前も読めない）だけを数え、ほかは見送る。
    - `--apply` は、まず古いフォルダを root の印 `/usr/local/lib/roles-ledger/moved` に書く（ここから先、古い `inbox.mjs` は断る）。そのうえで古い `queue.db` を開いているものがないかを確かめ、写し直して計画を作り直し、dry run と同じでなければ断る。同じなら、案件を登録し、古い `log.jsonl` を `log-before-move.jsonl` として残し、最後に行を写す（1 つのトランザクション）。どこで失敗しても、台帳の `config.json`、残した記録、印を元に戻す。古いファイルは消さない。
    - Claude Code を `CLAUDE_CONFIG_DIR` 付きで動かしているときは、`--from "$CLAUDE_CONFIG_DIR/roles"` を付ける（`ledger.mjs` と `inbox.mjs` も、その場所を見る）。
    - `config.json` の `slack` の節は、古い `config.json` に残る（`slack-watch` がそこを読む）。
