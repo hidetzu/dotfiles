@@ -70,7 +70,9 @@ const shown = panes();
 const onScreen = (name) => shown.some((p) => p.tab_title === name || p.title === name || p.title?.endsWith(` ${name}`));
 // A session started some other way (by hand, in another terminal) may show neither, so the process list is looked at
 // as well. A process list that cannot be read stops it.
-const ps = spawnSync("ps", ["-eo", "args="], { encoding: "utf8" });
+// START_ROLES_PS names another command to list them (the self-test, so the owner's own intake does not decide its
+// outcome). It loosens nothing a caller could not do anyway by running start-role.mjs directly.
+const ps = spawnSync(process.env.START_ROLES_PS || "ps", ["-eo", "args="], { encoding: "utf8" });
 if (ps.error || ps.status !== 0) die(`could not list processes (ps: ${ps.error?.message ?? ps.stderr.trim()}), so a running session would not be seen`);
 const running = (name) => ps.stdout.split("\n").some((line) => /(^|\/|\s)claude\s/.test(line)
   && (line.includes(` -n ${name} `) || line.endsWith(` -n ${name}`)));

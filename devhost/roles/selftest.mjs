@@ -100,6 +100,9 @@ if (sub === "list") {
 } else if (sub === "set-tab-title" && fail === "title") process.exit(1);
 `);
     chmodSync(join(bin, "wezterm"), 0o755);
+    // the process list start-roles sees: the real one plus STUB_PS lines, without this machine's own claude sessions
+    writeFileSync(join(bin, "ps"), `#!/bin/sh\ncommand -p ps "$@" | grep -v ' -n intake' ; [ -n "$STUB_PS" ] && printf '%s\\n' "$STUB_PS"\nexit 0\n`);
+    chmodSync(join(bin, "ps"), 0o755);
     const config = join(top, "config");
     // an old queue that has not moved, so start-role in the tab stays off a ledger this machine may have installed
     mkdirSync(join(config, "roles"), { recursive: true });
@@ -109,7 +112,7 @@ if (sub === "list") {
       rmSync(spawnedFile, { force: true });
       const r = spawnSync(process.execPath, [script("start-roles.mjs"), ...args], { cwd: work, encoding: "utf8",
         env: { ...env, PATH: `${bin}:${process.env.PATH}`, WEZTERM_UNIX_SOCKET: "x", CLAUDE_CONFIG_DIR: config,
-          SLACK_USER_TOKEN: "xoxp-secret", START_ROLES_SETTLE_MS: "50", ...extra } });
+          SLACK_USER_TOKEN: "xoxp-secret", START_ROLES_SETTLE_MS: "50", START_ROLES_PS: join(bin, "ps"), ...extra } });
       return { ...r, calls: existsSync(calls) ? readFileSync(calls, "utf8") : "" };
     };
     const all = roles({});
@@ -145,13 +148,12 @@ if (sub === "list") {
     }
     ok("start-roles does not start a role whose tab is open, or whose claude runs already");
     const withIntake = roles({}, "--intake", "--remote");
-    // intake has one name on the whole machine: on a machine where the owner's intake runs, it is passed over
-    assert.ok(/start-role\.mjs intake --remote$/m.test(withIntake.calls) || /^intake: a claude named intake is running already/m.test(withIntake.stdout), withIntake.calls);
+    assert.match(withIntake.calls, /^cli spawn --cwd .*start-role\.mjs intake --remote$/m, "intake gets a tab of its own");
+    const intakeRuns = roles({ STUB_PS: "claude -n intake --model sonnet x" }, "--intake");
+    assert.match(intakeRuns.stdout, /^intake: a claude named intake is running already/m);
+    assert.doesNotMatch(intakeRuns.calls, /start-role\.mjs intake/);
     assert.match(withIntake.calls, /start-role\.mjs pm --remote$/m);
-    if (/start-role\.mjs intake/.test(withIntake.calls)) {
-      assert.match(withIntake.calls, /^cli spawn --cwd .*start-role\.mjs intake --remote$/m, "intake gets a tab of its own");
-      assert.match(withIntake.calls, /set-tab-title --pane-id \d+ intake$/m);
-    }
+    assert.match(withIntake.calls, /set-tab-title --pane-id \d+ intake$/m);
     const dryRoles = roles({}, "--dry-run");
     assert.equal(dryRoles.status, 0, dryRoles.stderr);
     assert.doesNotMatch(dryRoles.calls, /spawn|set-tab-title/);
