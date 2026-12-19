@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,13 +32,15 @@ const { port } = server.address();
 
 const env = { ...process.env, INBOX_HOME: home, SLACK_API_BASE: `http://127.0.0.1:${port}`, SLACK_USER_TOKEN: "test-token", INBOX_WHO: "test" };
 assert.match(env.SLACK_API_BASE, /^http:\/\/127\.0\.0\.1:\d+$/, "the selftest must never point at a real Slack");
-const watch = (...args) => new Promise((resolve) => {
-  const child = spawn(process.execPath, [file("slack-watch.mjs"), ...args], { env });
+// Asynchronous, so the stand-in Slack server in this process can answer it.
+const watchWith = (childEnv, ...args) => new Promise((resolve) => {
+  const child = spawn(process.execPath, [file("slack-watch.mjs"), ...args], { env: childEnv });
   let stdout = "", stderr = "";
   child.stdout.on("data", (d) => { stdout += d; });
   child.stderr.on("data", (d) => { stderr += d; });
   child.on("close", (status) => resolve({ status, stdout, stderr }));
 });
+const watch = (...args) => watchWith(env, ...args);
 const inbox = (...args) => spawnSync(process.execPath, [file("inbox.mjs"), ...args], { encoding: "utf8", env });
 const ok = (name) => console.log(`PASS: ${name}`);
 
@@ -201,6 +203,45 @@ try {
   assert.match(badConfig.stderr, /^slack-watch: .*config\.json: /);
   assert.doesNotMatch(badConfig.stderr, /\n\s+at /);
   ok("a config.json that is not JSON is reported in one line");
+
+  // with the ledger installed, rows go through its wrapper (sudo is a stand-in here that records and runs inbox.mjs)
+  {
+    const bin = join(top, "bin"), cfg = join(top, "cfg"), calls = join(top, "sudo-calls");
+    mkdirSync(bin);
+    mkdirSync(join(cfg, "roles"), { recursive: true });
+    copyFileSync(join(home, "config.json"), join(cfg, "roles", "config.json"));
+    const wrapper = join(top, "inbox-user");
+    writeFileSync(wrapper, "");
+    writeFileSync(join(bin, "sudo"), `#!/bin/sh\necho "$*" >> '${calls}'\nshift 4\nINBOX_HOME='${home}' exec '${process.execPath}' '${file("inbox.mjs")}' "$@"\n`);
+    chmodSync(join(bin, "sudo"), 0o755);
+    const { INBOX_HOME: _h, ...rest } = env;
+    // installed, but the old queue has not moved: the watcher stays on it (inbox.mjs, so it writes no sudo call)
+    const mark = join(top, "moved");
+    const ledgerEnv = { ...rest, CLAUDE_CONFIG_DIR: cfg, INBOX_LEDGER_WRAPPER: wrapper, INBOX_LEDGER_MOVED: mark, PATH: `${bin}:${process.env.PATH}` };
+    const notMoved = await watchWith(ledgerEnv, "--once");
+    assert.ok(!existsSync(calls), notMoved.stdout + notMoved.stderr);
+    // a MOVED file a session could write is not the mark: only root's list is
+    writeFileSync(join(cfg, "roles", "MOVED"), "to the ledger");
+    await watchWith(ledgerEnv, "--once");
+    assert.ok(!existsSync(calls), "a MOVED file in the session's folder does not switch");
+    writeFileSync(mark, `${realpathSync(join(cfg, "roles"))}\n`);
+    answer = () => hit([msg({ ts: ts(5), user: "U2", text: "via the ledger https://github.com/acme/alpha-app/issues/42" })]);
+    const viaLedger = await watchWith(ledgerEnv, "--once");
+    assert.equal(viaLedger.status, 0, viaLedger.stderr);
+    const made = readFileSync(calls, "utf8").trim().split("\n");
+    assert.ok(made.length >= 2 && made.every((c) => c.startsWith(`-n -u roles-ledger ${wrapper} `)), made.join("\n"));
+    assert.ok(made.some((c) => c.endsWith(" add")), made.join("\n"));
+    assert.match(viaLedger.stdout, /queued [1-9]\d* \(alpha=/, viaLedger.stdout);
+    ok("with the ledger installed and the old queue moved, the watcher queues through sudo -n -u roles-ledger and its wrapper; before the move it stays");
+
+    // a caller that names its own INBOX_HOME (as these tests do) keeps its own queue, ledger or not
+    const before = readFileSync(calls, "utf8");
+    answer = () => hit([msg({ ts: ts(4), user: "U2", text: "own home https://github.com/acme/alpha-app/issues/43" })]);
+    const ownHome = await watchWith({ ...env, INBOX_LEDGER_WRAPPER: wrapper, PATH: `${bin}:${process.env.PATH}` }, "--once");
+    assert.equal(ownHome.status, 0, ownHome.stderr);
+    assert.equal(readFileSync(calls, "utf8"), before, "sudo was not called");
+    ok("with INBOX_HOME given, the watcher uses inbox.mjs even when the ledger is installed");
+  }
 
   assert.equal(spawnSync(process.execPath, [file("slack-watch.mjs"), "--once"], { env: { ...env, SLACK_USER_TOKEN: "" }, encoding: "utf8" }).status, 1);
   ok("without a token it refuses to start");

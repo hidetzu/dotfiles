@@ -39,7 +39,7 @@ run() { if $apply; then "$@"; else say "  would run: $*"; fi; }
 /usr/bin/node -e 'require("node:sqlite")' 2>/dev/null || die "/usr/bin/node has no node:sqlite. Update it: pacman -Syu nodejs"
 command -v visudo >/dev/null || die "visudo is missing (pacman -S sudo)"
 grep -Eq '^[@#]includedir /etc/sudoers.d' /etc/sudoers || die "/etc/sudoers does not read /etc/sudoers.d (@includedir), so the rules would not work"
-copied=(inbox.mjs repos.mjs ledger/inbox-user.sh ledger/inbox-admin.sh)
+copied=(inbox.mjs repos.mjs ledger.mjs ledger/inbox-user.sh ledger/inbox-admin.sh)
 for f in "${copied[@]}"; do [ -f "$src/$f" ] || die "missing $src/$f"; done
 
 # git runs as the owner, never as root: the repository's own config (hooks, fsmonitor) is the session's to write.
@@ -127,7 +127,7 @@ elif ! $apply; then say "  would write $data/config.json with no projects, if th
 
 say "- $lib: owned by root, so no session can change the code the ledger runs"
 run install -d -o root -g root -m 755 "$lib"
-run install -o root -g root -m 644 "$stage/inbox.mjs" "$stage/repos.mjs" "$lib/"
+run install -o root -g root -m 644 "$stage/inbox.mjs" "$stage/repos.mjs" "$stage/ledger.mjs" "$lib/"
 run install -o root -g root -m 755 "$stage/ledger/inbox-user.sh" "$lib/inbox-user"
 run install -o root -g root -m 755 "$stage/ledger/inbox-admin.sh" "$lib/inbox-admin"
 if $apply; then printf '%s\n' "$head" > "$lib/INSTALLED"; fi
