@@ -243,6 +243,11 @@ try {
   assert.match(run(["ask", "--reason", "x", "--target", "owner"]).stderr, /ask is for a project's session/);
   const question = parsed(run(["ask", "--target", "alpha", "--reason", "#1535 を分けるか", "--title", "分け方"], { env: { INBOX_WHO: "alpha-pm" } }));
   assert.equal(question.from, "alpha");
+  const twice = parsed(run(["ask", "--target", "alpha", "--reason", "#1535 を分けるか"]));
+  assert.deepEqual([twice.id, twice.again], [question.id, true], "the same question still waiting is not queued again");
+  assert.notEqual(parsed(run(["ask", "--target", "beta", "--reason", "#1535 を分けるか"])).id, question.id, "another project's question is its own");
+  assert.match(run(["ask", "--target", "alpha", "--reason", "x"], { env: { INBOX_MODE: "user" } }).stderr, /drop --target/,
+    "behind the ledger's wrapper the project comes from the work directory only");
   const questionOut = takeUntil("owner", question.id, T0 + 1300 * MIN);
   assert.ok(questionOut, "the question row is in the owner queue");
   assert.match(questionOut, /origin: alpha\n/);
