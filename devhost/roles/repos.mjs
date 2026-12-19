@@ -1,6 +1,7 @@
 // The repository list of a work directory. The one place that reads it.
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // Letters and digits of any script, plus _ . -
 export const UNSAFE = /[^\p{L}\p{M}\p{N}_.-]/gu;
@@ -72,7 +73,7 @@ export const readRouting = (dir, file) => {
 };
 
 // node repos.mjs export <work directory> [--project NAME]: the JSON inbox register reads. Run as the owner.
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href && process.argv[2] === "export") {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2] === "export") {
   const [dir, flag, name] = process.argv.slice(3);
   if (!dir) { process.stderr.write("usage: repos.mjs export <work directory> [--project NAME]\n"); process.exit(1); }
   try { console.log(JSON.stringify(exportProject(dir, flag === "--project" ? name : ""))); }

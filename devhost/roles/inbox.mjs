@@ -613,7 +613,7 @@ const commands = {
     let p;
     try { p = JSON.parse(readFileSync(0, "utf8")); } catch (e) { die(`stdin is not JSON: ${e.message}`); }
     const okName = (n) => typeof n === "string" && n && !n.startsWith(".") && n.search(UNSAFE) < 0;
-    if (!p || !okName(p.name) || p.name === "owner") die("register needs a name (letters, digits, _ . -; not owner)");
+    if (!p || !okName(p.name) || ["owner", "all"].includes(p.name)) die("register needs a name (letters, digits, _ . -; not owner or all)");
     if (typeof p.dir !== "string" || !p.dir.startsWith("/")) die("register needs dir, an absolute path");
     if (!Array.isArray(p.repos) || !p.repos.length || p.repos.some((r) => !okName(r?.name) || typeof r.url !== "string" || /\s/.test(r.url))) {
       die("register needs repos: [{name, url}, ...]");

@@ -20,12 +20,17 @@
 - **壁ではない**：オーナーの sudo が `NOPASSWD: ALL` なら、パスワードの壁はない（`setup-arch.sh` が警告する）。
 - **壁ではない（次の段で直す）**：この段では、セッションはまだオーナーと同じユーザーで動く。`--target` と作業フォルダからの案件の決め方は、呼んだ側の申告のまま。案件 A のセッションが案件 B の行を読める。
 - **壁ではない**：`git`、`gh` は止めない（実行係で止める。まだない）。
+- **壁ではない（オーナーの決めを待つ）**：オーナー専用は `resume` と `register` だけ。`say`、`answer`、`route`、`next --target owner`、オーナーのキューの `done` は、`inbox-user` から誰でも打てる。roles.md は「pm が PR の番号と head の sha を書いて上げた行への `inbox answer`」をマージの許可に数えるので、セッションがその行を取って `answer` すれば、パスワードなしで許可を偽れる。
+- **壁ではない**：入れるコードは `~/dotfiles` から写す。`~/dotfiles` はセッションが書ける。`setup-arch.sh` は、未コミットの変更があれば `--apply` を断り、写すファイルの commit と sha256 を出すが、書き換えてコミットされたものは止めない。**`--apply` の前に、前回入れたときからの `devhost/roles/` の差分を、オーナーが読む**。`setup-arch.sh` 自身も同じ場所にある。
+- **壁ではない**：オーナーがパスワードを打つ相手（`roles-admin`、`PATH` の先の `sudo`、シェルの設定）は、セッションが書き換えられる。偽のプロンプトでパスワードを聞き出せる。**オーナーは、自分の端末で、`type sudo roles-admin` と、シェルの設定が自分のものかを確かめてから打つ**。`roles-admin register` が出す JSON（セッションが書ける AGENTS.md から作る）も、読んでから打つ。
+- **壁ではない**：パスワードなしで root と同じになれるもの（`docker`、`disk` などのグループ、`!authenticate`、ほかの `NOPASSWD` の規則）をオーナーが持てば、同じユーザーで動くセッションが、データもコードも sudoers も書ける。`setup-arch.sh` は、入れる前と入れたあとに、これを警告する。`/etc/sudoers.d/` でこのファイルより後ろに読まれる規則は、ここの規則を上書きできる。
+- **壁ではない**：`INBOX_WHO` は名乗りで、本人の確かめではない。
 
 ## 入れ方（オーナーが端末で）
 
 1. `sudo pacman -S nodejs`（`/usr/bin/node`。mise の node はホームの中なので、`roles-ledger` から動かせない）
-2. `sudo bash ~/dotfiles/devhost/roles/ledger/setup-arch.sh`：何をするかを出す（何も変えない）
-3. 読んでよければ `--apply` を付けて流す
+2. `sudo bash ~/dotfiles/devhost/roles/ledger/setup-arch.sh`：何をするかと、写すファイルの commit と sha256、警告を出す（何も変えない）
+3. 前回からの `devhost/roles/` の差分を読み、よければ `--apply` を付けて流す。`/etc/sudoers.d/roles-ledger` が違っていれば断るので、差分を読んで `--force` を足す
 4. `roles-admin register <作業フォルダ>` を案件ごとに
 
 今のキュー（`~/.claude/roles/queue/`）の移し方と、`start-role` と `slack-watch` を `roles-inbox` に切り替えることは、別の PR。

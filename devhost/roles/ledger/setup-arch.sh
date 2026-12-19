@@ -5,12 +5,23 @@
 #
 #   sudo bash setup-arch.sh            prints what it would do, and changes nothing
 #   sudo bash setup-arch.sh --apply    does it. Run it again after the inbox code changes: it copies the code again.
+#   sudo bash setup-arch.sh --apply --force   also replaces an /etc/sudoers.d/roles-ledger that differs
+#
+# ⚠ What it copies comes from ~/dotfiles, which a session can write. Before --apply, read the diff of devhost/roles/
+# since the last install (it prints the commit and each file's sha256). It refuses uncommitted changes there.
 #
 # It moves no data. The queue a session uses today stays where it is until the owner migrates it (not this script).
 set -euo pipefail
 
 apply=false
-[ "${1:-}" = "--apply" ] && apply=true
+force=false
+for arg in "$@"; do
+  case "$arg" in
+    --apply) apply=true ;;
+    --force) force=true ;;
+    *) echo "setup: unknown argument $arg (give --apply, and --force to replace a different sudoers file)" >&2; exit 1 ;;
+  esac
+done
 owner=${SUDO_USER:-}
 src=$(cd "$(dirname "$0")/.." && pwd)
 user=roles-ledger
@@ -27,7 +38,36 @@ run() { if $apply; then "$@"; else say "  would run: $*"; fi; }
 [ -x /usr/bin/node ] || die "/usr/bin/node is missing. The ledger cannot use a node under a home directory. Install it: pacman -S nodejs"
 /usr/bin/node -e 'require("node:sqlite")' 2>/dev/null || die "/usr/bin/node has no node:sqlite. Update it: pacman -Syu nodejs"
 command -v visudo >/dev/null || die "visudo is missing (pacman -S sudo)"
-for f in inbox.mjs repos.mjs ledger/inbox-user.sh ledger/inbox-admin.sh; do [ -f "$src/$f" ] || die "missing $src/$f"; done
+grep -Eq '^[@#]includedir /etc/sudoers.d' /etc/sudoers || die "/etc/sudoers does not read /etc/sudoers.d (@includedir), so the rules would not work"
+copied=(inbox.mjs repos.mjs ledger/inbox-user.sh ledger/inbox-admin.sh)
+for f in "${copied[@]}"; do [ -f "$src/$f" ] || die "missing $src/$f"; done
+
+# git runs as the owner, never as root: the repository's own config (hooks, fsmonitor) is the session's to write.
+ownergit() { sudo -u "$owner" git -c safe.directory='*' -C "$src" "$@"; }
+head=$(ownergit rev-parse HEAD 2>/dev/null) || die "$src is not a git checkout the owner can read; install only from a commit"
+dirty=$(ownergit status --porcelain -- . 2>/dev/null)
+say "Source: $src at $head"
+for f in "${copied[@]}"; do say "  $(sha256sum "$src/$f" | cut -d' ' -f1)  $f"; done
+if [ -n "$dirty" ]; then
+  say "Uncommitted changes in $src:"; printf '%s\n' "$dirty" | sed 's/^/    /'
+  $apply && die "refusing --apply with uncommitted changes. Install only what is committed, after reading its diff"
+fi
+
+# The admin wall is the owner's password. These make it no wall; they are checked before and after.
+warnings() {
+  local listed
+  listed=$(sudo -l -U "$owner" 2>/dev/null || true)
+  if grep -Eq 'NOPASSWD: *ALL' <<<"$listed"; then say "WARNING: $owner may run every command without a password (NOPASSWD: ALL). Then any session can resume or register."; fi
+  if grep -q '!authenticate' <<<"$listed"; then say "WARNING: sudo does not ask $owner for a password (!authenticate). Then any session can resume or register."; fi
+  local others
+  others=$(grep -E 'NOPASSWD' <<<"$listed" | grep -v "$lib/inbox-user" || true)
+  if [ -n "$others" ]; then say "WARNING: $owner has password-free rules besides inbox-user:"; printf '    %s\n' "$others"; fi
+  local g
+  for g in $(id -nG "$owner"); do
+    case "$g" in docker|disk|lxd|incus|libvirt) say "WARNING: $owner is in the $g group, which reaches root without a password. Then any session can change the ledger." ;; esac
+  done
+}
+warnings
 
 $apply || say "Dry run. Nothing changes. With --apply:"
 
@@ -50,25 +90,30 @@ run install -o root -g root -m 755 "$src/ledger/inbox-admin.sh" "$lib/inbox-admi
 
 rules=$(cat <<RULES
 # Written by devhost/roles/ledger/setup-arch.sh. Sessions reach the ledger only through inbox-user.
+# env_reset here, whatever the rest of sudoers says: the wrapper's env -i starts only after /bin/sh has (LD_PRELOAD).
+Defaults!$lib/inbox-user env_reset, !setenv
 Defaults!$lib/inbox-user env_keep += "INBOX_WHO"
-Defaults!$lib/inbox-admin timestamp_timeout=0
+Defaults!$lib/inbox-admin env_reset, !setenv, timestamp_timeout=0
 $owner ALL=($user) NOPASSWD: $lib/inbox-user
 $owner ALL=($user) $lib/inbox-admin
 RULES
 )
 say "- $sudoers:"
 printf '%s\n' "$rules" | sed 's/^/    /'
+if [ -e "$sudoers" ] && ! diff -q "$sudoers" <(printf '%s\n' "$rules") >/dev/null; then
+  say "$sudoers exists and differs:"
+  diff "$sudoers" <(printf '%s\n' "$rules") | sed 's/^/    /' || true
+  $apply && ! $force && die "refusing to replace $sudoers. Read the difference, then add --force"
+fi
 if $apply; then
   tmp=$(mktemp)
   printf '%s\n' "$rules" > "$tmp"
   visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "visudo refused the rules; nothing was installed"; }
   install -o root -g root -m 440 "$tmp" "$sudoers"
   rm -f "$tmp"
-fi
-
-# The admin wall is the password. If the owner may run anything without one, there is no wall.
-if grep -Eq 'NOPASSWD: *ALL' <<<"$(sudo -l -U "$owner" 2>/dev/null || true)"; then
-  say "WARNING: $owner may run every command without a password (NOPASSWD: ALL). Then any session can resume or register."
+  # A file read after this one can override it (the last matching rule wins). Check what is in effect now.
+  say "In effect now:"
+  warnings
 fi
 
 say "Next: roles-admin register <work directory> for each project. The current queue is not moved by this script."

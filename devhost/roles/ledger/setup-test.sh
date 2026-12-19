@@ -5,14 +5,14 @@
 #   docker run --rm -v "$PWD":/src:ro archlinux:latest bash /src/devhost/roles/ledger/setup-test.sh
 # Never run it on a real machine: it creates users and writes /etc/sudoers.d.
 set -euo pipefail
-[ -f /.dockerenv ] || [ -n "${CI:-}" ] || { echo "setup-test: only in a throwaway container" >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] && { [ -f /.dockerenv ] || [ -f /run/.containerenv ]; } || { echo "setup-test: only as root in a throwaway container" >&2; exit 1; }
 src=$(cd "$(dirname "$0")/../../.." && pwd)
 fails=0
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
 as_owner() { sudo -u owner -H bash -c "cd /home/owner/work/alpha && $1"; }
 
-pacman -Syu --noconfirm --needed nodejs sudo >/dev/null
+pacman -Syu --noconfirm --needed nodejs sudo git diffutils >/dev/null
 useradd -m owner
 # The owner's sudo, as on a desktop: any command, with a password.
 echo 'owner:secret' | chpasswd
@@ -22,11 +22,28 @@ printf '## リポジトリ\n- https://github.com/acme/alpha-app.git\n' > /home/o
 chown -R owner:owner /home/owner/work
 chmod 700 /home/owner
 
+# A source with uncommitted changes is refused, and so is an unknown argument
+dirty=/tmp/dirty && cp -R "$src" "$dirty" && chown -R owner:owner "$dirty" && echo '// x' >> "$dirty/devhost/roles/inbox.mjs"
+out=$(SUDO_USER=owner bash "$dirty/devhost/roles/ledger/setup-arch.sh" --apply 2>&1 || true)
+if grep -q 'refusing --apply with uncommitted changes' <<<"$out" && ! id roles-ledger >/dev/null 2>&1; then pass "uncommitted changes are refused"; else fail "dirty: $out"; fi
+out=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --aply 2>&1 || true)
+grep -q 'unknown argument --aply' <<<"$out" && pass "an unknown argument is refused" || fail "typo: $out"
+
 dry=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh")
 if [ ! -e /var/lib/roles-ledger ] && ! id roles-ledger >/dev/null 2>&1 && grep -q '^Dry run' <<<"$dry"; then pass "without --apply nothing changes"; else fail "the dry run changed something"; fi
 
 SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply >/dev/null
 SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply >/dev/null && pass "--apply runs twice" || fail "--apply did not run twice"
+
+echo '# changed' >> /etc/sudoers.d/roles-ledger
+out=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply 2>&1 || true)
+grep -q 'refusing to replace' <<<"$out" && pass "a changed sudoers file is not replaced without --force" || fail "sudoers: $out"
+SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply --force >/dev/null
+out=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply 2>&1)
+grep -q 'exists and differs' <<<"$out" && fail "--force did not restore it" || pass "--force restores it"
+usermod -aG docker owner 2>/dev/null || { groupadd docker && usermod -aG docker owner; }
+grep -q 'in the docker group' <<<"$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh")" && pass "a root-equivalent group is warned about" || fail "no docker warning"
+gpasswd -d owner docker >/dev/null
 
 [ "$(stat -c '%U %a' /var/lib/roles-ledger)" = "roles-ledger 700" ] && pass "the data directory is the ledger's alone" || fail "data directory: $(stat -c '%U %a' /var/lib/roles-ledger)"
 [ "$(stat -c '%U %a' /usr/local/lib/roles-ledger/inbox.mjs)" = "root 644" ] && pass "the code is root's" || fail "code: $(stat -c '%U %a' /usr/local/lib/roles-ledger/inbox.mjs)"
@@ -41,8 +58,10 @@ as_owner "printf '%s\n%s' secret '$json' | sudo -S -p '' -u roles-ledger /usr/lo
 # what a session meets: the password-free wrapper only
 out=$(as_owner "printf '%s' '{\"items\":[{\"source\":\"slack\",\"key\":\"k1\",\"trust\":\"listed\",\"body\":\"https://github.com/acme/alpha-app/issues/1\"}]}' | sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user add" || true)
 grep -q '"target":"alpha"' <<<"$out" && pass "a session adds through inbox-user, and the registered project routes" || fail "add: $out"
-out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user next" 2>&1 || true)
+out=$(as_owner "INBOX_WHO=pm-alpha sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user next" 2>&1 || true)
 grep -q '^id: ' <<<"$out" && pass "the caller's directory names its project" || fail "next: $out"
+who=$(cd /var/lib/roles-ledger && node -e 'const {DatabaseSync}=require("node:sqlite");console.log(new DatabaseSync("queue/queue.db").prepare("SELECT claimed_by FROM items WHERE claimed_by IS NOT NULL").get()?.claimed_by)')
+[ "$who" = pm-alpha ] && pass "INBOX_WHO passes through" || fail "claimed_by: $who"
 out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user stop alpha --reason t" 2>&1 || true)
 grep -q '^stopped alpha' <<<"$out" && pass "a session may stop its project" || fail "stop: $out"
 out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user resume alpha" 2>&1 || true)
@@ -55,12 +74,17 @@ as_owner "sudo -n -u roles-ledger /usr/bin/node -e 1" >/dev/null 2>&1 && fail "s
 
 # the session's account cannot reach the database or the code
 as_owner "test -r /var/lib/roles-ledger/queue/queue.db" && fail "the owner can read the database" || pass "the database cannot be opened directly"
-as_owner "INBOX_HOME=/var/lib/roles-ledger node /usr/local/lib/roles-ledger/inbox.mjs stops" >/dev/null 2>&1 && fail "inbox.mjs ran on the ledger's data as the owner" || pass "inbox.mjs as the owner cannot use the ledger's data"
+out=$(as_owner "INBOX_HOME=/var/lib/roles-ledger node /usr/local/lib/roles-ledger/inbox.mjs stops" 2>&1 || true)
+grep -Eqi 'EACCES|permission denied' <<<"$out" && pass "inbox.mjs as the owner cannot use the ledger's data (permission denied)" || fail "direct: $out"
 as_owner "echo x >> /usr/local/lib/roles-ledger/inbox.mjs" 2>/dev/null && fail "the owner can change the code" || pass "the code cannot be changed"
 
-# resume needs the password and a terminal
 # The password comes from an askpass program here (a test has no one to type it); the name comes from the terminal.
 printf '#!/bin/sh\necho secret\n' > /tmp/askpass && chmod 755 /tmp/askpass
+# the password is asked every time: a fresh sudo ticket does not let inbox-admin run without it
+out=$(as_owner "SUDO_ASKPASS=/tmp/askpass script -qec 'sudo -A -v && sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-admin stops' /dev/null" 2>&1 || true)
+grep -q 'a password is required' <<<"$out" && pass "a fresh ticket does not open inbox-admin" || fail "ticket: $out"
+
+# resume needs the password and a terminal
 out=$(as_owner "SUDO_ASKPASS=/tmp/askpass script -qec 'sudo -A -u roles-ledger /usr/local/lib/roles-ledger/inbox-admin resume alpha' /dev/null <<<alpha" 2>&1 || true)
 grep -q 'resumed alpha' <<<"$out" || echo "resume said: $out"
 out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user stops" 2>&1 || true)

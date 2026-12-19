@@ -708,6 +708,7 @@ try {
     assert.match(L(["register"], { input: JSON.stringify(gamma), env: { INBOX_MODE: "user" } }).stderr, /register is the owner's/);
     assert.match(L(["resume", "gamma"], { env: { INBOX_MODE: "user" } }).stderr, /resume is the owner's/);
     assert.match(L(["register"], { input: JSON.stringify({ ...gamma, name: "../x" }) }).stderr, /register needs a name/);
+    assert.match(L(["register"], { input: JSON.stringify({ ...gamma, name: "all" }) }).stderr, /register needs a name/, "all is what resume --all types back");
     assert.match(L(["register"], { input: JSON.stringify({ ...gamma, dir: "relative" }) }).stderr, /absolute path/);
     assert.match(L(["register"], { input: exported.stdout }).stdout, /^registered alpha: app, alpha-batch$/m);
     assert.match(L(["register"], { input: JSON.stringify(gamma) }).stdout, /^registered gamma: gamma-app$/m);
