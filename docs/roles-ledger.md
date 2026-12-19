@@ -33,13 +33,16 @@
 1. `sudo pacman -S nodejs`（`/usr/bin/node`。mise の node はホームの中なので、`roles-ledger` から動かせない）
 2. `sudo bash ~/dotfiles/devhost/roles/ledger/setup-arch.sh`：何をするかと、写すファイルの commit と sha256、警告を出す（何も変えない）
 3. 前回からの `devhost/roles/` の差分を読み、よければ `--apply` を付けて流す。`/etc/sudoers.d/roles-ledger` が違っていれば断るので、差分を読んで `--force` を足す
-4. 今のキュー（`~/.claude/roles/`）がないときだけ、`roles-admin register <作業フォルダ>` を案件ごとに打ち、6 へ。今のキューがあるときは、4 を飛ばして 5（`register` が台帳にキューを作ると、5 が断る）
-5. 役のセッションと `slack-watch` を止め、`sudo bash ~/dotfiles/devhost/roles/ledger/migrate-arch.sh` で何を移すかを見る（何も変えない）。よければ `--apply` を付けて流す。
-   - 今のキュー（`~/.claude/roles/queue/queue.db`、SQLite の backup で写す）と `log.jsonl` を台帳に写し、`config.json` の作業フォルダを 1 つずつ登録する（4 の登録はこれで済む。あとで足す案件は `roles-admin register`）。
-   - `~/.claude/roles/MOVED` を書く。そこから先、`~/.claude/roles` の `inbox.mjs` は断る（写したあとに古いほうへ書く事故を防ぐ）。古いファイルは消さない。台帳を使い始める前なら、`MOVED` を消せば元に戻る。
-   - 台帳にキューがもうあるとき、`MOVED` がもうあるときは、何もせず断る。
+4. 今のキュー（`~/.claude/roles/config.json`）がないときだけ、`roles-admin register <作業フォルダ>` を案件ごとに打ち、6 へ。今のキューがあるときは 5 へ（5 が登録もする。先に `register` しても、台帳のキューが空なら 5 は進める）
+5. 役のセッションと `slack-watch` を止め、`migrate-arch.sh` の前回からの差分を読む（`setup-arch.sh` と同じく、セッションが書ける場所にある）。`sudo bash ~/dotfiles/devhost/roles/ledger/migrate-arch.sh` が計画とその sha256 を出す（何も変えない）。
+   - 計画は、台帳がこれから信じるものを出す：表ごとの行の数、`trust: owner` の行の数、止まっている案件、`leaseMinutes` と `seenDays`、登録する案件とそのリポジトリ。どれもセッションが書けたもの。**読んでから** `--apply <sha256>` を付けて流す。dry run のあとで計画が変われば、`--apply` は断る。
+   - 古い `queue.db` は台帳に入れない。台帳のコード（`inbox import`）が、決まった表の行を列ごとに、空の台帳に写す。古いファイルにトリガーやビューなど、このコードが作らないものがあれば、全部断る。
+   - 古い `queue.db` を開いているプロセスがあれば断る（写したあとに古いほうへ書かれると、同じ行が二度扱われる）。
+   - `--apply` は `~/.claude/roles/MOVED` を書き、案件を登録し、古い `log.jsonl` を `log-before-move.jsonl` として残し、行を写す（1 つのトランザクション）。どこで失敗しても、台帳の `config.json`、残した記録、`MOVED` を元に戻す。古いファイルは消さない。
    - `config.json` の `slack` の節は、古い `config.json` に残る（`slack-watch` がそこを読む）。
-6. 役のセッションと `slack-watch` を起動し直す。`start-role` と `slack-watch` は、`/usr/local/lib/roles-ledger/inbox-user` があれば、`inbox.mjs` の代わりに `sudo -n -u roles-ledger …/inbox-user` を使う（`ledger.mjs`）。`INBOX_HOME` を与えたとき（自己テスト）は、今までどおり `inbox.mjs`。
+6. 役のセッションと `slack-watch` を起動し直す。`start-role` と `slack-watch` は、台帳の入口があり、かつ古いキューが移った（`MOVED` がある）か、ない（`config.json` がない）とき、`sudo -n -u roles-ledger …/inbox-user` を使う（`ledger.mjs`）。それ以外と、`INBOX_HOME` を与えたとき（自己テスト）は、`inbox.mjs`。
+   - 台帳を使い始める前なら、`MOVED` を消せば、`start-role` と `slack-watch` も古いキューに戻る。`MOVED` は事故を防ぐもので、壁ではない（セッションも消せる。消したセッションは、古い自分のキューに戻るだけで、台帳には届かない）。
+   - 役のセッションが `sudo -n -u roles-ledger …` を打つたびに、許可の確認が出る。役の設定の `allow` に足すかは、役の設定を変えること（roles.md の「必ず止まる」）なので、別にオーナーが決める。
 
 ## 確かめ
 

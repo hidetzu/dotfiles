@@ -732,6 +732,56 @@ try {
     ok("registering again replaces the project, and its old repositories stop routing");
   }
 
+  // import: rows of an old queue into an empty one, by named columns, never the old file's other objects
+  {
+    const mk = (name, cfg) => { const d = join(top, name); mkdirSync(d); writeFileSync(join(d, "config.json"), JSON.stringify(cfg)); return d; };
+    const I = (dir, args, extra = {}) => spawnSync(process.execPath, [inboxJs, ...args], { cwd: top, input: extra.input, encoding: "utf8",
+      env: { ...process.env, INBOX_HOME: dir, INBOX_NOW: String(T0), ...extra.env } });
+    const oldHome = mk("old-q", { projects: [alpha], leaseMinutes: 15, seenDays: 30 });
+    I(oldHome, ["add"], { input: JSON.stringify({ items: [item("o1", { trust: "owner", body: "https://github.com/acme/alpha-app/issues/1" }), item("o2", { body: "https://github.com/acme/alpha-app/issues/2" })] }) });
+    I(oldHome, ["stop", "alpha", "--reason", "held"]);
+    const oldDb = join(oldHome, "queue", "queue.db");
+    const reg = { name: "alpha", dir: alpha, repos: [{ name: "app", url: "https://github.com/acme/app.git" }], prefixes: [] };
+    const fresh = () => { const d = mk(`new-${Math.random().toString(36).slice(2)}`, { projects: [] }); I(d, ["register"], { input: JSON.stringify(reg) }); return d; };
+
+    const target = fresh();
+    assert.match(I(target, ["import", oldDb], { env: { INBOX_MODE: "user" } }).stderr, /import is the owner's/);
+    const dry = I(target, ["import", oldDb, join(oldHome, "config.json"), "--dry-run"]);
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.match(dry.stdout, /^rows: .*items=2 .*stops=1/m);
+    assert.match(dry.stdout, /^trust owner rows: 1$/m);
+    assert.match(dry.stdout, /^stopped: alpha held$/m);
+    assert.match(dry.stdout, /^settings: \{"leaseMinutes":15,"seenDays":30\}$/m);
+    assert.equal(new DatabaseSync(join(target, "queue", "queue.db")).prepare("SELECT count(*) AS n FROM items").get().n, 0, "the dry run wrote nothing");
+    ok("import --dry-run shows the rows, the owner's rows, the stops and the settings, and writes nothing");
+
+    const done = I(target, ["import", oldDb, join(oldHome, "config.json")]);
+    assert.equal(done.status, 0, done.stderr);
+    const nd = new DatabaseSync(join(target, "queue", "queue.db"));
+    assert.deepEqual(nd.prepare("SELECT key, trust FROM items ORDER BY id").all().map((r) => `${r.key}:${r.trust}`), ["o1:owner", "o2:other"]);
+    assert.equal(nd.prepare("SELECT reason FROM stops WHERE project = 'alpha'").get().reason, "held");
+    const cfg = JSON.parse(readFileSync(join(target, "config.json"), "utf8"));
+    assert.deepEqual([cfg.leaseMinutes, cfg.seenDays, cfg.projects[0].name], [15, 30, "alpha"]);
+    assert.match(I(target, ["import", oldDb]).stderr, /already holds rows \(items/);
+    ok("import copies the rows and the settings once, and refuses a queue that holds rows");
+
+    // a trigger planted in the old file would undo a stop inside the ledger: it is refused, and nothing is copied
+    const planted = join(top, "planted.db");
+    I(oldHome, ["list"]);
+    const src = new DatabaseSync(oldDb);
+    src.exec(`VACUUM INTO '${planted}'`);
+    src.close();
+    const pd = new DatabaseSync(planted);
+    pd.exec("CREATE TRIGGER undo_stop AFTER INSERT ON stops BEGIN DELETE FROM stops; END;");
+    pd.close();
+    const t2 = fresh();
+    const refused = I(t2, ["import", planted]);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /holds what this code never makes: trigger undo_stop/);
+    assert.equal(new DatabaseSync(join(t2, "queue", "queue.db")).prepare("SELECT count(*) AS n FROM items").get().n, 0);
+    ok("an old queue with a trigger (or any object this code never makes) is refused whole");
+  }
+
   // after the queue moved to the ledger, the old place refuses every command
   {
     writeFileSync(join(home, "MOVED"), "to /var/lib/roles-ledger on 2026-12-19");

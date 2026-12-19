@@ -78,17 +78,42 @@ as_home() { sudo -u owner -H bash -c "cd ~ && $1"; }
 as_home "mkdir -p ~/.claude/roles && printf '%s' '{\"projects\":[\"/home/owner/work/alpha\"],\"slack\":{\"user\":\"UME\"}}' > ~/.claude/roles/config.json"
 as_home "printf '%s' '{\"items\":[{\"source\":\"slack\",\"key\":\"m1\",\"trust\":\"listed\",\"body\":\"https://github.com/acme/alpha-app/issues/9\"}]}' | node $src/devhost/roles/inbox.mjs add" >/dev/null
 migrate="$src/devhost/roles/ledger/migrate-arch.sh"
+ledger_items() { sudo -u roles-ledger node -e 'const {DatabaseSync}=require("node:sqlite");try{console.log(new DatabaseSync("/var/lib/roles-ledger/queue/queue.db",{readOnly:true}).prepare("SELECT count(*) AS n FROM items").get().n)}catch{console.log(0)}'; }
 out=$(SUDO_USER=owner bash "$migrate" 2>&1 || true)
-if grep -q 'register 1 project' <<<"$out" && [ ! -e /home/owner/.claude/roles/MOVED ] && [ ! -e /var/lib/roles-ledger/queue/queue.db ]; then
-  pass "the migration dry run changes nothing"; else fail "migrate dry: $out"; fi
-out=$(SUDO_USER=owner bash "$migrate" --apply 2>&1 || true)
+sum=$(sed -n 's/^plan sha256: //p' <<<"$out")
+if grep -q '^register {"name":"alpha"' <<<"$out" && grep -q '^trust owner rows: 0' <<<"$out" && [ -n "$sum" ] \
+  && [ ! -e /home/owner/.claude/roles/MOVED ] && [ "$(ledger_items)" = 0 ]; then
+  pass "the migration dry run shows the plan and its sha256, and changes nothing"; else fail "migrate dry: $out"; fi
+
+# anything holding the old queue open stops it
+sudo -u owner bash -c 'exec 3</home/owner/.claude/roles/queue/queue.db; sleep 30' & holder=$!
+sleep 1
+out=$(SUDO_USER=owner bash "$migrate" --apply "$sum" 2>&1 || true)
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
+grep -q 'is open in process' <<<"$out" && [ ! -e /home/owner/.claude/roles/MOVED ] && pass "an open old queue stops the migration" || fail "holder: $out"
+
+# a plan that changed since the dry run is refused
+as_home "printf '%s' '{\"items\":[{\"source\":\"slack\",\"key\":\"m2\",\"trust\":\"owner\",\"body\":\"https://github.com/acme/alpha-app/issues/10\"}]}' | node $src/devhost/roles/inbox.mjs add" >/dev/null
+out=$(SUDO_USER=owner bash "$migrate" --apply "$sum" 2>&1 || true)
+grep -q 'the plan changed since the dry run' <<<"$out" && [ ! -e /home/owner/.claude/roles/MOVED ] && pass "a plan changed after the dry run is refused" || fail "changed: $out"
+out=$(SUDO_USER=owner bash "$migrate" 2>&1 || true)
+sum=$(sed -n 's/^plan sha256: //p' <<<"$out")
+grep -q '^trust owner rows: 1' <<<"$out" && pass "the plan counts the rows a session could have marked as the owner's" || fail "owner rows: $out"
+
+# a failure after MOVED puts everything back
+cfg_before=$(sha256sum /var/lib/roles-ledger/config.json)
+out=$(MIGRATE_FAIL=import SUDO_USER=owner bash "$migrate" --apply "$sum" 2>&1 || true)
+if grep -q 'were put back' <<<"$out" && [ ! -e /home/owner/.claude/roles/MOVED ] && [ "$(sha256sum /var/lib/roles-ledger/config.json)" = "$cfg_before" ] \
+  && [ ! -e /var/lib/roles-ledger/queue/log-before-move.jsonl ] && [ "$(ledger_items)" = 0 ]; then
+  pass "a failure after MOVED puts MOVED, the ledger's config and the kept log back"; else fail "rollback: $out"; fi
+
+out=$(SUDO_USER=owner bash "$migrate" --apply "$sum" 2>&1 || true)
 grep -q '^Moved' <<<"$out" && pass "the migration runs" || fail "migrate: $out"
-out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user list" 2>&1 || true)
-grep -q 'alpha' <<<"$out" && pass "the moved row is in the ledger" || fail "after migrate: $out"
-[ "$(stat -c '%U %a' /var/lib/roles-ledger/queue/queue.db)" = "roles-ledger 600" ] && pass "the moved queue is the ledger's alone" || fail "queue.db: $(stat -c '%U %a' /var/lib/roles-ledger/queue/queue.db)"
+[ "$(ledger_items)" = 2 ] && pass "the moved rows are in the ledger" || fail "ledger items: $(ledger_items)"
+[ "$(stat -c '%U %a' /var/lib/roles-ledger/queue/queue.db)" = "roles-ledger 600" ] && pass "the ledger's queue is the ledger's alone" || fail "queue.db: $(stat -c '%U %a' /var/lib/roles-ledger/queue/queue.db)"
 out=$(as_home "node $src/devhost/roles/inbox.mjs list" 2>&1 || true)
 grep -q 'the queue moved to the ledger' <<<"$out" && pass "the old place refuses after the move" || fail "old: $out"
-out=$(SUDO_USER=owner bash "$migrate" --apply 2>&1 || true)
+out=$(SUDO_USER=owner bash "$migrate" 2>&1 || true)
 grep -q 'already moved' <<<"$out" && pass "the migration does not run twice" || fail "twice: $out"
 
 # registering as the owner needs the password; with it, the ledger learns alpha without reading the home directory

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -215,6 +215,10 @@ try {
     writeFileSync(join(bin, "sudo"), `#!/bin/sh\necho "$*" >> '${calls}'\nshift 4\nINBOX_HOME='${home}' exec '${process.execPath}' '${file("inbox.mjs")}' "$@"\n`);
     chmodSync(join(bin, "sudo"), 0o755);
     const { INBOX_HOME: _h, ...rest } = env;
+    // installed, but the old queue has not moved: the watcher stays on it (inbox.mjs, so it writes no sudo call)
+    const notMoved = await watchWith({ ...rest, CLAUDE_CONFIG_DIR: cfg, INBOX_LEDGER_WRAPPER: wrapper, PATH: `${bin}:${process.env.PATH}` }, "--once");
+    assert.ok(!existsSync(calls), notMoved.stdout + notMoved.stderr);
+    writeFileSync(join(cfg, "roles", "MOVED"), "to the ledger");
     answer = () => hit([msg({ ts: ts(5), user: "U2", text: "via the ledger https://github.com/acme/alpha-app/issues/42" })]);
     const viaLedger = await watchWith({ ...rest, CLAUDE_CONFIG_DIR: cfg, INBOX_LEDGER_WRAPPER: wrapper, PATH: `${bin}:${process.env.PATH}` }, "--once");
     assert.equal(viaLedger.status, 0, viaLedger.stderr);
@@ -222,7 +226,7 @@ try {
     assert.ok(made.length >= 2 && made.every((c) => c.startsWith(`-n -u roles-ledger ${wrapper} `)), made.join("\n"));
     assert.ok(made.some((c) => c.endsWith(" add")), made.join("\n"));
     assert.match(viaLedger.stdout, /queued [1-9]\d* \(alpha=/, viaLedger.stdout);
-    ok("with the ledger installed, the watcher queues through sudo -n -u roles-ledger and its wrapper");
+    ok("with the ledger installed and the old queue moved, the watcher queues through sudo -n -u roles-ledger and its wrapper; before the move it stays");
 
     // a caller that names its own INBOX_HOME (as these tests do) keeps its own queue, ledger or not
     const before = readFileSync(calls, "utf8");

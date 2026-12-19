@@ -1,27 +1,33 @@
 #!/usr/bin/env bash
 # Moves the owner's queue (~/.claude/roles) into the installed ledger (/var/lib/roles-ledger), once.
 #
-#   sudo bash migrate-arch.sh            prints what it would do, and changes nothing
-#   sudo bash migrate-arch.sh --apply    does it
+#   sudo bash migrate-arch.sh                 prints the plan and its sha256, and changes nothing
+#   sudo bash migrate-arch.sh --apply <sha>   does it, only if the plan is still the one with that sha256
 #
-# Order, so no row is lost or written twice:
-#   1. ~/.claude/roles/MOVED is written: from then on inbox.mjs refuses there (a running watch or session gets an error,
-#      not a copy nobody reads). Stop the role sessions and slack-watch first anyway.
-#   2. queue.db is copied with SQLite's backup (a consistent copy, WAL included) and log.jsonl alongside.
-#   3. Each work directory in the old config.json is registered (read as the owner, written by the ledger).
-# The old files stay where they are. To undo before anything uses the ledger: remove ~/.claude/roles/MOVED.
+# ⚠ This script lives in ~/dotfiles, which a session can write: read its diff before running it, as for setup-arch.sh.
+# ⚠ What it moves was written by sessions too. The plan shows what the ledger will then trust: the rows marked
+#   trust owner, the stops, the settings and each project's repositories. Read them before --apply.
+#
+# The old file never enters the ledger: inbox import (the ledger's own code) copies the rows of the known tables,
+# column by column, into an empty queue, and refuses an old file holding anything else (a trigger, a view).
+# Order: refuse while anything holds the old queue open; write ~/.claude/roles/MOVED (inbox.mjs refuses there
+# from then on, and start-role and slack-watch switch to the ledger); register the projects; keep the old log;
+# import (one transaction). Any failure puts back the ledger's config.json, removes the kept log and MOVED.
+# The old files stay. To go back later, before anything used the ledger: remove ~/.claude/roles/MOVED.
 # The "slack" section stays in the old config.json: slack-watch reads it there.
 set -euo pipefail
 
 apply=false
-for arg in "$@"; do
-  case "$arg" in
-    --apply) apply=true ;;
-    *) echo "migrate: unknown argument $arg (give --apply)" >&2; exit 1 ;;
+want=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apply) apply=true; want=${2:-}; shift 2 || true ;;
+    *) echo "migrate: unknown argument $1 (give --apply <sha256 of the plan>)" >&2; exit 1 ;;
   esac
 done
 die() { echo "migrate: $*" >&2; exit 1; }
 say() { echo "$*"; }
+if $apply && ! [[ $want =~ ^[0-9a-f]{64}$ ]]; then die "--apply needs the plan's sha256, as the dry run printed it"; fi
 
 owner=${SUDO_USER:-}
 user=roles-ledger
@@ -31,51 +37,77 @@ lib=/usr/local/lib/roles-ledger
 [ -n "$owner" ] && [ "$owner" != root ] || die "run it with sudo from the owner's account, not as root directly"
 { [ -x "$lib/inbox-admin" ] && id "$user" >/dev/null 2>&1; } || die "the ledger is not installed. Run setup-arch.sh --apply first"
 ownerhome=$(getent passwd "$owner" | cut -d: -f6)
-old=${OLD_HOME:-$ownerhome/.claude/roles}
+old=$ownerhome/.claude/roles
 [ -f "$old/config.json" ] || die "$old/config.json is missing: nothing to move"
 [ ! -e "$old/MOVED" ] || die "$old/MOVED exists: already moved ($(cat "$old/MOVED"))"
-[ ! -e "$data/queue/queue.db" ] || die "$data/queue/queue.db exists: the ledger already has a queue. Nothing was changed"
 
-# Everything below reads the owner's files as the owner, with the ledger's root-owned code, never the session-writable copy.
+# Anything holding the old queue open could write after the copy, and a row would be handled twice.
+holders=$(find /proc/[0-9]*/fd -lname "$old/queue/queue.db*" 2>/dev/null | cut -d/ -f3 | sort -u | tr '\n' ' ' || true)
+[ -z "$holders" ] || die "the old queue is open in process(es) $holders(ps -p ...). Stop the role sessions and slack-watch first"
+
+# Everything is read as the owner, with the ledger's root-owned code, and written by root into its own folder.
 asowner() { sudo -u "$owner" -H "$@"; }
-dirs=$(asowner /usr/bin/node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
-  for (const p of c.projects ?? []) if (typeof p === "string") console.log(p);' "$old/config.json") || die "cannot read $old/config.json"
-exports=()
-while IFS= read -r dir; do
-  [ -n "$dir" ] || continue
-  json=$(asowner /usr/bin/node "$lib/repos.mjs" export "$dir") || die "cannot read the repositories of $dir (fix its AGENTS.md first). Nothing was changed"
-  exports+=("$json")
-done <<<"$dirs"
-
-say "From $old to $data:"
-if [ -f "$old/queue/queue.db" ]; then say "- the queue (queue.db, by SQLite backup) and log.jsonl"; else say "- no queue.db there: the ledger starts empty"; fi
-say "- register ${#exports[@]} project(s):"
-for json in "${exports[@]}"; do say "    $json"; done
-say "- write $old/MOVED, so inbox.mjs refuses there from now on"
-$apply || { say "Dry run. Nothing changed. Stop the role sessions and slack-watch, then add --apply."; exit 0; }
-
-when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-asowner sh -c 'printf "%s\n" "$1" > "$2"' _ "to $data on $when" "$old/MOVED"
-installed=false
-undo() {
-  if $installed; then rm -f "$data/queue/queue.db" "$data/queue/log.jsonl"; fi
-  rm -f "$old/MOVED"
-  die "$1. The ledger's copy and $old/MOVED were removed again; the old queue is in use as before"
-}
-
 stage=$(mktemp -d)
-trap 'rm -r "$stage"' EXIT
-chown "$owner" "$stage"
+chmod 755 "$stage"
+otmp=$(asowner mktemp -d)
+cleanup() { rm -r "$stage"; asowner rm -r "$otmp"; }
+trap cleanup EXIT
+
+asowner cat "$old/config.json" > "$stage/old-config.json"
+chmod 644 "$stage/old-config.json"
+entries=$(/usr/bin/node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+  for (const p of c.projects ?? []) console.log(JSON.stringify(p));' "$stage/old-config.json") || die "cannot read $old/config.json"
+exports=()
+while IFS= read -r entry; do
+  [ -n "$entry" ] || continue
+  if [[ $entry == \"* ]]; then
+    dir=$(/usr/bin/node -e 'console.log(JSON.parse(process.argv[1]))' "$entry")
+    json=$(asowner /usr/bin/node "$lib/repos.mjs" export "$dir") || die "cannot read the repositories of $dir (fix its AGENTS.md first). Nothing was changed"
+  else
+    json=$entry
+  fi
+  exports+=("$json")
+done <<<"$entries"
+
+db=-
 if [ -f "$old/queue/queue.db" ]; then
-  asowner /usr/bin/node -e 'const s=require("node:sqlite"); const db=new s.DatabaseSync(process.argv[1]);
-    s.backup(db, process.argv[2]).then(() => db.close(), (e) => { console.error(e.message); process.exit(1); });' \
-    "$old/queue/queue.db" "$stage/queue.db" || undo "the backup failed"
-  install -d -o "$user" -g "$user" -m 700 "$data/queue"
-  installed=true
-  install -o "$user" -g "$user" -m 600 "$stage/queue.db" "$data/queue/queue.db" || undo "cannot install queue.db"
-  if [ -f "$old/queue/log.jsonl" ]; then install -o "$user" -g "$user" -m 600 "$old/queue/log.jsonl" "$data/queue/log.jsonl"; fi
+  # A consistent copy by the owner (the file is the owner's), turned out of WAL so the ledger can open it read-only,
+  # then read by root into its own folder.
+  asowner /usr/bin/node -e 'const s=require("node:sqlite"); const db=new s.DatabaseSync(process.argv[1], { readOnly: true });
+    s.backup(db, process.argv[2]).then(() => { db.close(); const c=new s.DatabaseSync(process.argv[2]); c.exec("PRAGMA journal_mode = DELETE"); c.close(); },
+      (e) => { console.error(e.message); process.exit(1); });' "$old/queue/queue.db" "$otmp/queue.db" || die "the copy of the old queue failed. Nothing was changed"
+  asowner cat "$otmp/queue.db" > "$stage/queue.db"
+  chmod 644 "$stage/queue.db"
+  db=$stage/queue.db
 fi
-for json in "${exports[@]}"; do
-  printf '%s\n' "$json" | sudo -u "$user" "$lib/inbox-admin" register || undo "register failed"
-done
-say "Moved. Sessions and slack-watch use the ledger once they are started again (start-role and slack-watch see it is installed)."
+if [ -f "$old/queue/log.jsonl" ]; then asowner cat "$old/queue/log.jsonl" > "$stage/log.jsonl"; fi
+
+check=$(sudo -u "$user" "$lib/inbox-admin" import "$db" "$stage/old-config.json" --dry-run 2>&1) || die "the ledger refuses this queue: $check"
+plan=$(printf 'from %s to %s\n' "$old" "$data"; printf '%s\n' "$check"; for json in "${exports[@]}"; do printf 'register %s\n' "$json"; done)
+sum=$(printf '%s' "$plan" | sha256sum | cut -d' ' -f1)
+say "$plan"
+say "plan sha256: $sum"
+if ! $apply; then say "Dry run. Nothing changed. Stop the role sessions and slack-watch, read the plan, then: sudo bash $0 --apply $sum"; exit 0; fi
+[ "$sum" = "$want" ] || die "the plan changed since the dry run (sha256 $sum, not $want). Nothing was changed. Read it again"
+
+cp -p "$data/config.json" "$stage/ledger-config.json"
+finished=false
+rollback() {
+  $finished && return
+  install -o "$user" -g "$user" -m 600 "$stage/ledger-config.json" "$data/config.json" || true
+  rm -f "$data/queue/log-before-move.jsonl" "$old/MOVED"
+  echo "migrate: failed; the ledger's config.json, the kept log and MOVED were put back. The old queue is in use as before" >&2
+}
+trap 'rollback; cleanup' EXIT
+
+asowner sh -c 'printf "%s\n" "$1" > "$2"' _ "to $data on $(date -u +%Y-%m-%dT%H:%M:%SZ)" "$old/MOVED"
+for json in "${exports[@]}"; do printf '%s\n' "$json" | sudo -u "$user" "$lib/inbox-admin" register >/dev/null; done
+if [ -f "$stage/log.jsonl" ]; then
+  install -d -o "$user" -g "$user" -m 700 "$data/queue"
+  install -o "$user" -g "$user" -m 600 "$stage/log.jsonl" "$data/queue/log-before-move.jsonl"
+fi
+# MIGRATE_FAIL=import is for setup-test.sh, run as root in a container: sudo drops it from anyone else's environment.
+if [ "${MIGRATE_FAIL:-}" = import ]; then die "failing on purpose (MIGRATE_FAIL=import)"; fi
+sudo -u "$user" "$lib/inbox-admin" import "$db" "$stage/old-config.json" >/dev/null
+finished=true
+say "Moved. Start the role sessions and slack-watch again: they use the ledger now."

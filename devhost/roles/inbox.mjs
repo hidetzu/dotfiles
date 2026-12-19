@@ -37,6 +37,9 @@
 // Owner commands (resume, register) are refused when INBOX_MODE is "user": the ledger's password-free wrapper sets it,
 // so a session reaches them only through the wrapper that asks for the owner's sudo password.
 //   inbox register                              stdin: {name, dir, repos, prefixes} from `repos.mjs export`; adds or replaces it
+//   inbox import <old queue.db|-> [old config.json] [--dry-run]
+//                                               copies the rows of an old queue into this one, which must hold none;
+//                                               never the old file itself (ledger/migrate-arch.sh)
 // The check is inside the same transaction as the write it guards (next, done, task writes), so none of those commits after
 // the stop. Everything else still writes: add, say, answer, route, release, escalate, and leases that end.
 // It binds only what goes through inbox: a session can still run git and gh on its own. That wall is the executor (later).
@@ -74,7 +77,7 @@ for (let i = 0; i < rest.length; i++) {
 }
 
 // Before anything is read: an owner command from the password-free wrapper stops here.
-const OWNER_ONLY = new Set(["resume", "register"]);
+const OWNER_ONLY = new Set(["resume", "register", "import"]);
 if (OWNER_ONLY.has(command) && process.env.INBOX_MODE === "user") {
   die(`${command} is the owner's: run roles-admin ${command} at a terminal (it asks for the sudo password)`);
 }
@@ -89,7 +92,7 @@ if (!existsSync(configFile)) die(`${configFile} is missing. It lists "projects":
 let config;
 try { config = JSON.parse(readFileSync(configFile, "utf8")); } catch (e) { die(`${configFile}: ${e.message}`); }
 // A new ledger starts empty and fills by register; everything else needs at least one project.
-if (!Array.isArray(config.projects) || (!config.projects.length && command !== "register")) die(`${configFile} needs "projects": [work directories, or what register wrote]`);
+if (!Array.isArray(config.projects) || (!config.projects.length && !["register", "import"].includes(command))) die(`${configFile} needs "projects": [work directories, or what register wrote]`);
 const leaseMs = (config.leaseMinutes ?? 60) * 60_000;
 const seenMs = (config.seenDays ?? 90) * 86_400_000;
 
@@ -612,6 +615,66 @@ const commands = {
     if (!gone) die(`${want} was not stopped`);
     log("resume", { project });
     console.log(`resumed ${want}`);
+  },
+
+  // The old file was writable by sessions: only rows of the known tables come over, column by column, into the
+  // schema this code made. A trigger, a view or any other object in it refuses the whole import.
+  import() {
+    const [file, oldConfigFile] = positional;
+    if (!file) die("give the old queue.db, or - for none");
+    const TABLES = ["items", "seen", "stops", "tasks", "task_sources", "task_refs", "criteria", "cursors"];
+    const here = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+    const full = TABLES.filter((t) => db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get());
+    if (full.length) die(`this queue already holds rows (${full.join(", ")}). Import only into an empty one`);
+    let old = null;
+    const plan = [];
+    if (file !== "-") {
+      try { old = new DatabaseSync(file, { readOnly: true }); } catch (e) { die(`cannot open ${file}: ${e.message}`); }
+      const objects = old.prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
+      const odd = objects.filter((o) => !(o.type === "table" && TABLES.includes(o.name)));
+      if (odd.length) die(`the old queue holds what this code never makes: ${odd.map((o) => `${o.type} ${o.name}`).join(", ")}. Nothing was imported`);
+      const check = old.prepare("PRAGMA integrity_check").get();
+      if (Object.values(check)[0] !== "ok") die(`the old queue fails its integrity check: ${Object.values(check)[0]}`);
+      for (const t of TABLES.filter((t) => objects.some((o) => o.name === t))) {
+        const theirs = new Set(old.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name));
+        const cols = here(t).filter((c) => theirs.has(c));
+        plan.push({ t, cols, n: old.prepare(`SELECT count(*) AS n FROM ${t}`).get().n });
+      }
+    }
+    let settings = {};
+    if (oldConfigFile) {
+      let c;
+      try { c = JSON.parse(readFileSync(oldConfigFile, "utf8")); } catch (e) { die(`cannot read ${oldConfigFile}: ${e.message}`); }
+      for (const k of ["leaseMinutes", "seenDays"]) {
+        if (c[k] === undefined) continue;
+        if (typeof c[k] !== "number" || !(c[k] > 0) || !Number.isFinite(c[k])) die(`${k} in ${oldConfigFile} is not a positive number`);
+        settings[k] = c[k];
+      }
+    }
+    // What the owner reads before --apply: what a session may have written that the ledger will now trust.
+    const count = (sql) => (old ? old.prepare(sql).get().n : 0);
+    console.log(`rows: ${plan.map((x) => `${x.t}=${x.n}`).join(" ") || "none"}`);
+    if (old) {
+      console.log(`trust owner rows: ${count("SELECT count(*) AS n FROM items WHERE trust = 'owner'")}`);
+      for (const r of old.prepare("SELECT project, reason FROM stops ORDER BY project").all()) console.log(`stopped: ${oneLine(r.project)} ${oneLine(r.reason)}`);
+    }
+    console.log(`settings: ${JSON.stringify(settings)}`);
+    if (flags["dry-run"]) return;
+    tx(() => {
+      if (TABLES.some((t) => db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get())) die("this queue got rows meanwhile. Nothing was imported");
+      for (const { t, cols } of plan) {
+        const put = db.prepare(`INSERT INTO ${t} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`);
+        for (const row of old.prepare(`SELECT ${cols.join(", ")} FROM ${t}`).all()) put.run(...cols.map((c) => row[c]));
+      }
+    });
+    if (Object.keys(settings).length) {
+      const fresh = JSON.parse(readFileSync(configFile, "utf8"));
+      const tmp = `${configFile}.${process.pid}.tmp`;
+      writeFileSync(tmp, `${JSON.stringify({ ...fresh, ...settings }, null, 2)}\n`, { mode: 0o600 });
+      renameSync(tmp, configFile);
+    }
+    log("import", { rows: Object.fromEntries(plan.map((x) => [x.t, x.n])), settings });
+    console.log("imported");
   },
 
   register() {
