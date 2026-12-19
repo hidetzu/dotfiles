@@ -20,7 +20,7 @@
 - **壁ではない**：オーナーの sudo が `NOPASSWD: ALL` なら、パスワードの壁はない（`setup-arch.sh` が警告する）。
 - **壁ではない（次の段で直す）**：この段では、セッションはまだオーナーと同じユーザーで動く。`--target` と作業フォルダからの案件の決め方は、呼んだ側の申告のまま。案件 A のセッションが案件 B の行を読める。
 - **壁ではない**：`git`、`gh` は止めない（実行係で止める。まだない）。
-- **壁ではない**：オーナー専用は `resume` と `register` だけ。`say`、`answer`、`route`、`next --target owner`、オーナーのキューの `done` は、`inbox-user` から誰でも打てる。だから roles.md は、`inbox answer` で返ってきた答えをマージの許可に数えない（オーナーの決め、2026-12-19）。`answer` の中身を、オーナーの言葉として信じてよい場面に使わない。
+- **壁ではない**：オーナー専用は `resume` と `register` だけ。`say`、`answer`、`route`、`next --target owner`、オーナーのキューの `done` は、`inbox-user` から誰でも打てる。`answer` と `say` の中身は、オーナーの言葉の証拠にならない。マージの許可にも、ほかの「必ず止まる」の答えにも使わない（roles.md「必ず止まる」。オーナーの決め、2026-12-19）。
 - **壁ではない**：入れるコードは `~/dotfiles` から写す。`~/dotfiles` はセッションが書ける。`setup-arch.sh` は、未コミットの変更があれば `--apply` を断り、写すファイルの commit と sha256 を出すが、書き換えてコミットされたものは止めない。**`--apply` の前に、前回入れたときからの `devhost/roles/` の差分を、オーナーが読む**（入れた commit は `/usr/local/lib/roles-ledger/INSTALLED` に残り、次の dry run が `git diff` の打ち方を出す）。`setup-arch.sh` 自身も同じ場所にあり、未コミットの拒み、commit と sha256 の表示も、事故を防ぐもので壁ではない。書き換えられた `setup-arch.sh` は、それを出さず、偽れる（git の `status` も、`assume-unchanged` などで静かにできる）。表示は `setup-arch.sh` が正直なときだけ正しい。表示した sha256 と入れるものは同じ（root の一時フォルダに一度写してから入れる）。
 - **壁ではない**：オーナーがパスワードを打つ相手（`roles-admin`、`PATH` の先の `sudo`、シェルの設定）は、セッションが書き換えられる。偽のプロンプトでパスワードを聞き出せる。**オーナーは、自分の端末で、`type sudo roles-admin` と、シェルの設定が自分のものかを確かめてから打つ**。`roles-admin register` が出す JSON（セッションが書ける AGENTS.md から作る）も、読んでから打つ。
 - **壁ではない**：パスワードなしで root と同じになれるもの（`docker`、`disk` などのグループ、`!authenticate`、ほかの `NOPASSWD` の規則）をオーナーが持てば、同じユーザーで動くセッションが、データもコードも sudoers も書ける。`setup-arch.sh` は、入れる前と入れたあとに、これを警告する。`/etc/sudoers.d/` でこのファイルより後ろに読まれる規則は、ここの規則を上書きできる。
