@@ -3,7 +3,7 @@
 //   node devhost/roles/inbox-selftest.mjs
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -779,19 +779,47 @@ try {
     assert.equal(refused.status, 1);
     assert.match(refused.stderr, /holds what this code never makes: trigger undo_stop/);
     assert.equal(new DatabaseSync(join(t2, "queue", "queue.db")).prepare("SELECT count(*) AS n FROM items").get().n, 0);
+    // a name that only looks like SQLite's own (sqlite_ is a LIKE pattern) is refused too
+    const x = new DatabaseSync(planted);
+    x.exec("DROP TRIGGER undo_stop; CREATE TRIGGER sqlitex AFTER INSERT ON stops BEGIN DELETE FROM stops; END;");
+    x.close();
+    assert.match(I(fresh(), ["import", planted]).stderr, /never makes: trigger sqlitex/);
     ok("an old queue with a trigger (or any object this code never makes) is refused whole");
+
+    // the plan names the rows a session could have marked as the owner's, and changes when any value changes
+    const shaOf = (out) => /^rows sha256: ([0-9a-f]{64})$/m.exec(out)[1];
+    const z = new DatabaseSync(planted);
+    z.exec("DROP TRIGGER sqlitex");
+    z.close();
+    const before = I(fresh(), ["import", planted, "--dry-run"]).stdout;
+    assert.match(before, /^owner row: 1 alpha \S+ t-o1$/m);
+    const y = new DatabaseSync(planted);
+    y.exec("UPDATE items SET body = 'changed' WHERE key = 'o2'");
+    y.close();
+    assert.notEqual(shaOf(I(fresh(), ["import", planted, "--dry-run"]).stdout), shaOf(before), "a changed body changes the plan");
+    ok("the import plan lists the owner's rows and its sha256 follows every value");
+
+    // after the rows are committed, nothing fails the import
+    const late = I(fresh(), ["import", planted], { env: { INBOX_FAIL: "import-log" } });
+    assert.equal(late.status, 0, late.stderr);
+    assert.match(late.stdout, /^imported$/m);
+    assert.match(late.stderr, /imported, but the log line was not written/);
+    ok("a failure after the rows are committed does not fail the import");
   }
 
-  // after the queue moved to the ledger, the old place refuses every command
+  // after the queue moved to the ledger (root's mark lists this folder), the old place refuses every command
   {
-    writeFileSync(join(home, "MOVED"), "to /var/lib/roles-ledger on 2026-12-19");
+    const mark = join(top, "moved");
+    writeFileSync(mark, `/elsewhere\n${realpathSync(home)}\n`);
+    const M = (args) => spawnSync(process.execPath, [inboxJs, ...args], { cwd: top, encoding: "utf8", env: { ...process.env, INBOX_HOME: home, INBOX_LEDGER_MOVED: mark } });
     for (const args of [["list"], ["next", "--target", "alpha"], ["stop", "alpha", "--reason", "x"]]) {
-      const r = spawnSync(process.execPath, [inboxJs, ...args], { cwd: top, encoding: "utf8", env: { ...process.env, INBOX_HOME: home } });
+      const r = M(args);
       assert.equal(r.status, 1);
-      assert.match(r.stderr, /the queue moved to the ledger \(to \/var\/lib\/roles-ledger on 2026-12-19\)\. Use roles-inbox/);
+      assert.match(r.stderr, /the queue moved to the ledger\. Use roles-inbox/);
     }
-    rmSync(join(home, "MOVED"));
-    ok("once the queue has moved, the old place refuses every command and says where it went");
+    writeFileSync(mark, "/elsewhere\n");
+    assert.equal(M(["list"]).status, 0, "a mark for another folder does not stop this one");
+    ok("once root's mark lists the folder, the old place refuses every command");
   }
 
   // the log has one line per change and never a body

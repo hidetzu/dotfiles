@@ -38,11 +38,18 @@
    - 計画は、台帳がこれから信じるものを出す：表ごとの行の数、`trust: owner` の行の数、止まっている案件、`leaseMinutes` と `seenDays`、登録する案件とそのリポジトリ。どれもセッションが書けたもの。**読んでから** `--apply <sha256>` を付けて流す。dry run のあとで計画が変われば、`--apply` は断る。
    - 古い `queue.db` は台帳に入れない。台帳のコード（`inbox import`）が、決まった表の行を列ごとに、空の台帳に写す。古いファイルにトリガーやビューなど、このコードが作らないものがあれば、全部断る。
    - 古い `queue.db` を開いているプロセスがあれば断る（写したあとに古いほうへ書かれると、同じ行が二度扱われる）。
-   - `--apply` は `~/.claude/roles/MOVED` を書き、案件を登録し、古い `log.jsonl` を `log-before-move.jsonl` として残し、行を写す（1 つのトランザクション）。どこで失敗しても、台帳の `config.json`、残した記録、`MOVED` を元に戻す。古いファイルは消さない。
+   - `--apply` は、まず古いフォルダを root の印 `/usr/local/lib/roles-ledger/moved` に書く（ここから先、古い `inbox.mjs` は断る）。そのうえで古い `queue.db` を開いているものがないかを確かめ、写し直して計画を作り直し、dry run と同じでなければ断る。同じなら、案件を登録し、古い `log.jsonl` を `log-before-move.jsonl` として残し、最後に行を写す（1 つのトランザクション）。どこで失敗しても、台帳の `config.json`、残した記録、印を元に戻す。古いファイルは消さない。
+   - Claude Code を `CLAUDE_CONFIG_DIR` 付きで動かしているときは、`--from "$CLAUDE_CONFIG_DIR/roles"` を付ける（`ledger.mjs` と `inbox.mjs` も、その場所を見る）。
    - `config.json` の `slack` の節は、古い `config.json` に残る（`slack-watch` がそこを読む）。
-6. 役のセッションと `slack-watch` を起動し直す。`start-role` と `slack-watch` は、台帳の入口があり、かつ古いキューが移った（`MOVED` がある）か、ない（`config.json` がない）とき、`sudo -n -u roles-ledger …/inbox-user` を使う（`ledger.mjs`）。それ以外と、`INBOX_HOME` を与えたとき（自己テスト）は、`inbox.mjs`。
-   - 台帳を使い始める前なら、`MOVED` を消せば、`start-role` と `slack-watch` も古いキューに戻る。`MOVED` は事故を防ぐもので、壁ではない（セッションも消せる。消したセッションは、古い自分のキューに戻るだけで、台帳には届かない）。
+6. 役のセッションと `slack-watch` を起動し直す。`start-role` と `slack-watch` は、台帳の入口があり、かつ古いキューが移った（root の印にある）か、ない（`config.json` がない）とき、`sudo -n -u roles-ledger …/inbox-user` を使う（`ledger.mjs`）。それ以外と、`INBOX_HOME` を与えたとき（自己テスト）は、`inbox.mjs`。
+   - 印は root のファイルなので、セッションは消せず、うっかり古いキューに戻ることはない。ただし、古い `inbox.mjs` も `ledger.mjs` も、セッションが書ける `~/dotfiles` にあり、環境変数（`INBOX_HOME`、`INBOX_LEDGER_MOVED`）でも見る場所を変えられる。わざと古いキューに書くセッションは止まらない（書いた先は誰も読まない）。
    - 役のセッションが `sudo -n -u roles-ledger …` を打つたびに、許可の確認が出る。役の設定の `allow` に足すかは、役の設定を変えること（roles.md の「必ず止まる」）なので、別にオーナーが決める。
+
+### 戻すとき
+
+- 移す途中の失敗は、`migrate-arch.sh` が自分で戻す。
+- 移したあと、台帳をまだ使っていなければ、root で次を打つと元に戻る：台帳のキューを空にする（`sudo rm /var/lib/roles-ledger/queue/queue.db*`）、印から古いフォルダの行を消す（`sudo sed -i '\#^/home/<owner>/.claude/roles$#d' /usr/local/lib/roles-ledger/moved`）、役のセッションと `slack-watch` を起動し直す。台帳の `config.json` の登録は残ってよい（キューが空なら、もう一度移せる）。
+- 台帳を使い始めたあとは戻さない。台帳に積まれた行が、古いキューにはない。
 
 ## 確かめ
 

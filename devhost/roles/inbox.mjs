@@ -46,14 +46,15 @@
 //
 // A message body comes from outside. It is stored as text, bound as a parameter, and printed under a notice.
 // Settings: <home>/config.json. <home> is $INBOX_HOME, else ($CLAUDE_CONFIG_DIR or ~/.claude)/roles.
-// INBOX_NOW (ms since the epoch), INBOX_FAIL=add|cursor|task and INBOX_PAUSE=change|next|task|task-begin exist only so the selftest can move the
+// INBOX_NOW (ms since the epoch), INBOX_FAIL=add|cursor|task|import-log and INBOX_PAUSE=change|next|task|task-begin exist only so the selftest can move the
 // clock, break a write, and hold a transaction open between its read and its write so two callers overlap (INBOX_PAUSE_DIR: see pause).
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { projectName, readRepos, readRouting, UNSAFE } from "./repos.mjs";
+import { moved } from "./ledger.mjs";
 
 const die = (why) => { process.stderr.write(`inbox: ${why}\n`); process.exit(1); };
 const home = process.env.INBOX_HOME ?? join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "roles");
@@ -83,10 +84,8 @@ if (OWNER_ONLY.has(command) && process.env.INBOX_MODE === "user") {
 }
 
 // After the queue moved to the ledger (ledger/migrate-arch.sh), the old place refuses, so nothing writes to a copy
-// nobody reads any more.
-if (existsSync(join(home, "MOVED"))) {
-  die(`the queue moved to the ledger (${readFileSync(join(home, "MOVED"), "utf8").trim()}). Use roles-inbox`);
-}
+// nobody reads any more. The mark is root's (ledger.mjs), so a session cannot take it back.
+if (moved(home)) die("the queue moved to the ledger. Use roles-inbox");
 const configFile = join(home, "config.json");
 if (!existsSync(configFile)) die(`${configFile} is missing. It lists "projects": [work directories]`);
 let config;
@@ -630,7 +629,7 @@ const commands = {
     const plan = [];
     if (file !== "-") {
       try { old = new DatabaseSync(file, { readOnly: true }); } catch (e) { die(`cannot open ${file}: ${e.message}`); }
-      const objects = old.prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
+      const objects = old.prepare("SELECT type, name FROM sqlite_master WHERE substr(name, 1, 7) <> 'sqlite_'").all();
       const odd = objects.filter((o) => !(o.type === "table" && TABLES.includes(o.name)));
       if (odd.length) die(`the old queue holds what this code never makes: ${odd.map((o) => `${o.type} ${o.name}`).join(", ")}. Nothing was imported`);
       const check = old.prepare("PRAGMA integrity_check").get();
@@ -658,8 +657,29 @@ const commands = {
       console.log(`trust owner rows: ${count("SELECT count(*) AS n FROM items WHERE trust = 'owner'")}`);
       for (const r of old.prepare("SELECT project, reason FROM stops ORDER BY project").all()) console.log(`stopped: ${oneLine(r.project)} ${oneLine(r.reason)}`);
     }
+    if (old) {
+      for (const r of old.prepare("SELECT id, target, title, created_at FROM items WHERE trust = 'owner' ORDER BY id").all()) {
+        console.log(`owner row: ${r.id} ${oneLine(r.target)} ${new Date(r.created_at).toISOString()} ${oneLine(r.title)}`);
+      }
+      for (const r of old.prepare("SELECT id, target, claimed_by FROM items WHERE state = 'working' ORDER BY id").all()) {
+        console.log(`working row: ${r.id} ${oneLine(r.target)} claimed by ${oneLine(r.claimed_by)}`);
+      }
+      // Every value that comes over, so a change between the dry run and --apply changes the plan.
+      const h = createHash("sha256");
+      for (const { t, cols } of plan) {
+        for (const row of old.prepare(`SELECT ${cols.join(", ")} FROM ${t} ORDER BY rowid`).all()) h.update(`${t}\t${JSON.stringify(cols.map((c) => row[c]))}\n`);
+      }
+      console.log(`rows sha256: ${h.digest("hex")}`);
+    }
     console.log(`settings: ${JSON.stringify(settings)}`);
     if (flags["dry-run"]) return;
+    // The settings first: the rows are the last thing that can fail, so a failure leaves no rows behind.
+    if (Object.keys(settings).length) {
+      const fresh = JSON.parse(readFileSync(configFile, "utf8"));
+      const tmp = `${configFile}.${process.pid}.tmp`;
+      writeFileSync(tmp, `${JSON.stringify({ ...fresh, ...settings }, null, 2)}\n`, { mode: 0o600 });
+      renameSync(tmp, configFile);
+    }
     tx(() => {
       if (TABLES.some((t) => db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get())) die("this queue got rows meanwhile. Nothing was imported");
       for (const { t, cols } of plan) {
@@ -667,13 +687,11 @@ const commands = {
         for (const row of old.prepare(`SELECT ${cols.join(", ")} FROM ${t}`).all()) put.run(...cols.map((c) => row[c]));
       }
     });
-    if (Object.keys(settings).length) {
-      const fresh = JSON.parse(readFileSync(configFile, "utf8"));
-      const tmp = `${configFile}.${process.pid}.tmp`;
-      writeFileSync(tmp, `${JSON.stringify({ ...fresh, ...settings }, null, 2)}\n`, { mode: 0o600 });
-      renameSync(tmp, configFile);
-    }
-    log("import", { rows: Object.fromEntries(plan.map((x) => [x.t, x.n])), settings });
+    // After the commit nothing may fail the import: the rows are in, and a failure here would roll the rest back.
+    try {
+      if (process.env.INBOX_FAIL === "import-log") throw new Error("injected failure after the import");
+      log("import", { rows: Object.fromEntries(plan.map((x) => [x.t, x.n])), settings });
+    } catch (e) { process.stderr.write(`inbox: imported, but the log line was not written: ${e.message}\n`); }
     console.log("imported");
   },
 
@@ -688,6 +706,7 @@ const commands = {
     }
     if (!Array.isArray(p.prefixes) || p.prefixes.some((x) => typeof x !== "string" || !/^https?:\/\/\S+$/.test(x))) die("register needs prefixes: [URL, ...]");
     const entry = { name: p.name, dir: p.dir, repos: p.repos.map((r) => ({ name: r.name, url: r.url })), prefixes: p.prefixes };
+    if (flags["dry-run"]) { console.log(`would register ${entry.name}`); return; }
     const kept = config.projects.filter((x) => (typeof x === "object" ? x.name !== entry.name && x.dir !== entry.dir : x !== entry.dir && projectName(x) !== entry.name));
     const next = { ...config, projects: [...kept, entry] };
     // Written aside and renamed, so a reader never sees half a file.

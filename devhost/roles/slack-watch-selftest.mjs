@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -216,11 +216,17 @@ try {
     chmodSync(join(bin, "sudo"), 0o755);
     const { INBOX_HOME: _h, ...rest } = env;
     // installed, but the old queue has not moved: the watcher stays on it (inbox.mjs, so it writes no sudo call)
-    const notMoved = await watchWith({ ...rest, CLAUDE_CONFIG_DIR: cfg, INBOX_LEDGER_WRAPPER: wrapper, PATH: `${bin}:${process.env.PATH}` }, "--once");
+    const mark = join(top, "moved");
+    const ledgerEnv = { ...rest, CLAUDE_CONFIG_DIR: cfg, INBOX_LEDGER_WRAPPER: wrapper, INBOX_LEDGER_MOVED: mark, PATH: `${bin}:${process.env.PATH}` };
+    const notMoved = await watchWith(ledgerEnv, "--once");
     assert.ok(!existsSync(calls), notMoved.stdout + notMoved.stderr);
+    // a MOVED file a session could write is not the mark: only root's list is
     writeFileSync(join(cfg, "roles", "MOVED"), "to the ledger");
+    await watchWith(ledgerEnv, "--once");
+    assert.ok(!existsSync(calls), "a MOVED file in the session's folder does not switch");
+    writeFileSync(mark, `${realpathSync(join(cfg, "roles"))}\n`);
     answer = () => hit([msg({ ts: ts(5), user: "U2", text: "via the ledger https://github.com/acme/alpha-app/issues/42" })]);
-    const viaLedger = await watchWith({ ...rest, CLAUDE_CONFIG_DIR: cfg, INBOX_LEDGER_WRAPPER: wrapper, PATH: `${bin}:${process.env.PATH}` }, "--once");
+    const viaLedger = await watchWith(ledgerEnv, "--once");
     assert.equal(viaLedger.status, 0, viaLedger.stderr);
     const made = readFileSync(calls, "utf8").trim().split("\n");
     assert.ok(made.length >= 2 && made.every((c) => c.startsWith(`-n -u roles-ledger ${wrapper} `)), made.join("\n"));
