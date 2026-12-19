@@ -97,11 +97,17 @@ node ~/.claude/roles/start-roles.mjs                     # pm、dispatcher、rev
 node ~/.claude/roles/start-roles.mjs --intake --remote   # intake も開き、どれも Remote Control つき
 ```
 
-- 先に、どの役も `start-role.mjs --dry-run` で確かめる。1 つでも断られたら、タブを 1 つも開かない。
-- 同じ名前のタブがもう開いていれば、その役は起動しない（同じ役のセッションが 2 つあると、両方がキューを取る）。
-- タブは WezTerm の mux から開くので、この端末の環境変数を引き継がない。`PATH` と `CLAUDE_CONFIG_DIR` だけを渡す。`SLACK_USER_TOKEN` が要る `slack-watch` は開かない（今までどおり起動する）。
+- 先に、どの役も `start-role.mjs --dry-run` で確かめる。確かめは、タブと同じ環境で流す。1 つでも断られたら、タブを 1 つも開かない。
+- 同じ役のセッションが 2 つあると、両方がキューを取る。そこで、次のどちらかなら、その役は起動しない。
+  - 同じ名前のタブが開いている。
+  - 同じ名前の `claude`（`-n <名前>`）が動いている（`ps` で見る）。
+  - 見えないのは、別の名前で動いているセッション（たとえば codex）だけ。
+- タブは `env -i` で、決めた変数だけを、この端末から渡して起動する。
+  - 渡す変数：`PATH`、`HOME`、`USER`、`LOGNAME`、`SHELL`、`LANG`、`LC_ALL`、`TERM`、`COLORTERM`、`XDG_RUNTIME_DIR`、`XDG_CONFIG_HOME`、`SSH_AUTH_SOCK`、`CLAUDE_CONFIG_DIR`（`start-roles.mjs` の `KEEP`）。
+  - そのほか（`SLACK_USER_TOKEN` など）は、この端末のものも mux のものも渡らない。`slack-watch` は開かない（今までどおり起動する）。
+  - 足りない変数があれば、実機で見つかる。そのときは `KEEP` に足す。
 - WezTerm の外では、何も開かず、役ごとに流すコマンドを出す。
-- セッションが終わると、タブも閉じる。
+- セッションが終わると、タブも閉じる。開いて 2 秒のうちに閉じたタブは、失敗として出す（`claude` が見つからない、ログインしていない、など）。理由は、その役を手で `start-role.mjs` で流すと見える。
 - `--project`、`--remote`、`--dry-run` は `start-role.mjs` と同じ。Codex の役はまとめて起動できない（`start-role.mjs reviewer codex` を流す）。
 
 ## 役ごとの設定（許可と禁止）
