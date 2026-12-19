@@ -90,16 +90,16 @@ node ~/.claude/roles/start-role.mjs intake --model opus
 
 ### まとめて起動する（WezTerm）
 
-WezTerm の中なら、作業ディレクトリで次を流すと、役ごとにタブを開いて `start-role.mjs` を流す。タブには、セッションの名前（`<project>-<役>`、`intake`）を付ける。
+WezTerm の中なら、作業ディレクトリで次を流すと、1 つのタブを、左に pm、右上に dispatcher、右下に reviewer の 3 つに分けて、それぞれで `start-role.mjs` を流す（オーナーの決め、2026-12-19）。タブにはプロジェクトの名前を付ける。intake は、`intake` という名前の別のタブで開く。
 
 ```sh
-node ~/.claude/roles/start-roles.mjs                     # pm、dispatcher、reviewer
+node ~/.claude/roles/start-roles.mjs                     # pm、dispatcher、reviewer を 1 つのタブに
 node ~/.claude/roles/start-roles.mjs --intake --remote   # intake も開き、どれも Remote Control つき
 ```
 
 - 先に、どの役も `start-role.mjs --dry-run` で確かめる。確かめは、タブと同じ環境で流す。1 つでも断られたら、タブを 1 つも開かない。
 - 同じ役のセッションが 2 つあると、両方がキューを取る。そこで、次のどちらかなら、その役は起動しない。
-  - 同じ名前のタブが開いている。
+  - タブか pane に、その名前が出ている（claude は pane の題を「印 セッション名」にする）。
   - 同じ名前の `claude`（`-n <名前>`）が動いている（`ps` で見る）。
   - 見えないのは、別の名前で動いているセッション（たとえば codex）だけ。
 - タブは `env -i` で、決めた変数だけを、この端末から渡して起動する。
@@ -107,7 +107,8 @@ node ~/.claude/roles/start-roles.mjs --intake --remote   # intake も開き、�
   - そのほか（`SLACK_USER_TOKEN` など）は、この端末のものも mux のものも渡らない。`slack-watch` は開かない（今までどおり起動する）。
   - 足りない変数があれば、実機で見つかる。そのときは `KEEP` に足す。
 - WezTerm の外では、何も開かず、役ごとに流すコマンドを出す。
-- セッションが終わると、タブも閉じる。開いて 2 秒のうちに閉じたタブは、失敗として出す（`claude` が見つからない、ログインしていない、など）。理由は、その役を手で `start-role.mjs` で流すと見える。
+- 動いている役はそのままにし、起動する役だけを、新しいタブに同じ並びで開く（そのことを出力に出す）。
+- セッションが終わると、その pane が閉じ、残りの pane が広がる。開いて 2 秒のうちに閉じた pane は、失敗として出す（`claude` が見つからない、ログインしていない、など）。理由は、その役を手で `start-role.mjs` で流すと見える。
 - `--project`、`--remote`、`--dry-run` は `start-role.mjs` と同じ。Codex の役はまとめて起動できない（`start-role.mjs reviewer codex` を流す）。
 
 ## 役ごとの設定（許可と禁止）
