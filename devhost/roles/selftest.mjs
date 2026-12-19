@@ -2,7 +2,7 @@
 // Needs only node and git, so it runs on Windows too. Starts no claude or codex.
 //   node devhost/roles/selftest.mjs
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,6 +58,113 @@ try {
     ok("with the ledger installed, pm and intake are told its wrapper, not inbox.mjs");
   }
   assert.match(run("start-role.mjs", "intake", "--model", "opus", "--remote", "--dry-run").stdout, /"--model" "opus" "--remote-control" "intake"/);
+  // start-roles opens one WezTerm tab per role through `wezterm cli`; a stand-in wezterm records what it was asked
+  if (process.platform !== "win32") {
+    const bin = join(top, "wezterm-bin"), calls = join(top, "wezterm-calls"), spawnedFile = join(top, "wezterm-panes");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "wezterm"), `#!${process.execPath}
+const fs = require("node:fs");
+const [, sub] = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join(" ") + "\\n");
+const fail = process.env.STUB_FAIL;
+const panes = fs.existsSync(${JSON.stringify(spawnedFile)}) ? fs.readFileSync(${JSON.stringify(spawnedFile)}, "utf8").split("\\n").filter(Boolean).map(Number) : [];
+if (sub === "list") {
+  if (fail === "list") { process.stderr.write("no mux\\n"); process.exit(1); }
+  if (fail === "listjson") { process.stdout.write("not json"); process.exit(0); }
+  const close = process.env.STUB_CLOSE === "1";
+  process.stdout.write(JSON.stringify([...JSON.parse(process.env.STUB_LIST || "[]"), ...(close ? [] : panes.map((pane_id) => ({ pane_id, tab_title: "" })))]));
+} else if (sub === "spawn") {
+  if (fail === "spawn") { process.stderr.write("cannot spawn\\n"); process.exit(1); }
+  if (fail === "pane") { process.stdout.write("oops"); process.exit(0); }
+  const id = 100 + panes.length;
+  fs.appendFileSync(${JSON.stringify(spawnedFile)}, id + "\\n");
+  process.stdout.write(id + "\\n");
+} else if (sub === "set-tab-title" && fail === "title") process.exit(1);
+`);
+    chmodSync(join(bin, "wezterm"), 0o755);
+    const config = join(top, "config");
+    const roles = (extra, ...args) => {
+      rmSync(calls, { force: true });
+      rmSync(spawnedFile, { force: true });
+      const r = spawnSync(process.execPath, [script("start-roles.mjs"), ...args], { cwd: work, encoding: "utf8",
+        env: { ...env, PATH: `${bin}:${process.env.PATH}`, WEZTERM_UNIX_SOCKET: "x", CLAUDE_CONFIG_DIR: config,
+          SLACK_USER_TOKEN: "xoxp-secret", START_ROLES_SETTLE_MS: "50", ...extra } });
+      return { ...r, calls: existsSync(calls) ? readFileSync(calls, "utf8") : "" };
+    };
+    const all = roles({});
+    assert.equal(all.status, 0, all.stderr);
+    for (const role of ["pm", "dispatcher", "reviewer"]) {
+      const line = all.calls.split("\n").find((l) => l.startsWith("cli spawn ") && l.endsWith(`start-role.mjs ${role}`));
+      assert.ok(line, all.calls);
+      assert.ok(line.startsWith(`cli spawn --cwd ${work} -- /usr/bin/env -i `), line);
+      assert.ok(line.includes(` CLAUDE_CONFIG_DIR=${config} `), line);
+      assert.match(all.calls, new RegExp(`^cli set-tab-title --pane-id \\d+ 日本語フォルダ-${role}$`, "m"));
+      assert.match(all.stdout, new RegExp(`^日本語フォルダ-${role}: started in pane \\d+$`, "m"));
+    }
+    assert.doesNotMatch(all.calls, /xoxp-secret|SLACK_USER_TOKEN|INBOX_HOME/);
+    assert.doesNotMatch(all.calls, /intake/);
+    ok("start-roles opens a tab for pm, dispatcher and reviewer under env -i, named after its session, and no token goes along");
+    const some = roles({ STUB_LIST: JSON.stringify([{ pane_id: 1, tab_title: "日本語フォルダ-dispatcher" }]) });
+    assert.equal(some.status, 0, some.stderr);
+    assert.equal((some.calls.match(/^cli spawn /gm) ?? []).length, 2, some.calls);
+    assert.doesNotMatch(some.calls, /start-role\.mjs dispatcher/);
+    assert.match(some.stdout, /日本語フォルダ-dispatcher: a tab of that name is open already/);
+    {
+      const fakeSession = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)", "claude", "-n", "日本語フォルダ-reviewer"], { stdio: "ignore" });
+      let byProcess;
+      try { byProcess = roles({}); } finally { fakeSession.kill(); }
+      assert.equal(byProcess.status, 0, byProcess.stderr);
+      assert.match(byProcess.stdout, /日本語フォルダ-reviewer: a claude named 日本語フォルダ-reviewer is running already/);
+      assert.doesNotMatch(byProcess.calls, /start-role\.mjs reviewer/);
+    }
+    ok("start-roles does not start a role whose tab is open, or whose claude runs already");
+    const withIntake = roles({}, "--intake", "--remote");
+    // intake has one name on the whole machine: on a machine where the owner's intake runs, it is passed over
+    assert.ok(/start-role\.mjs intake --remote$/m.test(withIntake.calls) || /^intake: a claude named intake is running already/m.test(withIntake.stdout), withIntake.calls);
+    assert.match(withIntake.calls, /start-role\.mjs pm --remote$/m);
+    if (/start-role\.mjs intake/.test(withIntake.calls)) assert.match(withIntake.calls, /set-tab-title --pane-id \d+ intake$/m);
+    const dryRoles = roles({}, "--dry-run");
+    assert.equal(dryRoles.status, 0, dryRoles.stderr);
+    assert.doesNotMatch(dryRoles.calls, /spawn|set-tab-title/);
+    ok("start-roles --intake adds intake, and --dry-run opens nothing");
+    const notWez = roles({ WEZTERM_UNIX_SOCKET: "", WEZTERM_PANE: "" });
+    assert.notEqual(notWez.status, 0);
+    assert.match(notWez.stderr, /not WezTerm[\s\S]*start-role\.mjs pm/);
+    assert.equal(notWez.calls, "");
+    const badProject = roles({}, "--project", "bad/name");
+    assert.notEqual(badProject.status, 0);
+    assert.match(badProject.stderr, /start-role refused pm, so no tab was opened/);
+    assert.equal(badProject.calls, "");
+    // the check runs with what the tab gets: INBOX_HOME (kept by this test's env) does not reach it
+    // (a broken settings file under that INBOX_HOME would refuse pm, if the check saw it)
+    const leaked = join(top, "leaked-home");
+    mkdirSync(join(leaked, "projects", "日本語フォルダ"), { recursive: true });
+    writeFileSync(join(leaked, "projects", "日本語フォルダ", "pm.settings.json"), "not json");
+    assert.match(spawnSync(process.execPath, [script("start-role.mjs"), "pm", "--dry-run"], { cwd: work, encoding: "utf8",
+      env: { ...env, INBOX_HOME: leaked } }).stderr, /is not JSON/, "the broken file refuses pm when INBOX_HOME is seen");
+    const checked = roles({ INBOX_HOME: leaked }, "--dry-run");
+    assert.equal(checked.status, 0, checked.stderr);
+    ok("start-roles opens nothing outside WezTerm, or when start-role refuses a role, and checks with the tab's environment");
+    const failures = [
+      ["list", /wezterm cli list failed: no mux/],
+      ["listjson", /wezterm cli list gave no JSON/],
+      ["spawn", /日本語フォルダ-pm was not started: cannot spawn/],
+      ["pane", /日本語フォルダ-pm was not started: pane id "oops"/],
+    ];
+    for (const [fail, text] of failures) {
+      const r = roles({ STUB_FAIL: fail });
+      assert.equal(r.status, 1, `${fail}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, text);
+    }
+    const untitled = roles({ STUB_FAIL: "title" });
+    assert.equal(untitled.status, 0, untitled.stderr);
+    assert.match(untitled.stderr, /日本語フォルダ-pm: the tab could not be named/);
+    const closed = roles({ STUB_CLOSE: "1" });
+    assert.equal(closed.status, 1);
+    assert.match(closed.stderr, /日本語フォルダ-pm: the tab closed at once/);
+    assert.doesNotMatch(closed.stdout, /started in pane/);
+    ok("start-roles reports a failed list, spawn or title, and a tab that closed at once");
+  }
   assert.match(run("start-role.mjs", "intake", "codex", "--dry-run").stderr, /need claude/);
   assert.match(run("start-role.mjs", "intake", "--project", "x", "--dry-run").stderr, /no project/);
   assert.match(run("start-role.mjs", "pm", "--model", "opus", "--dry-run").stderr, /intake role/);
