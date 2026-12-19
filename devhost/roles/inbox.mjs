@@ -29,13 +29,21 @@
 //   inbox task check <task> <n> --rev N --result met|unmet|unchecked|recheck [--evidence REF --version SHA]
 // The project is --target or the work directory's name. That is the caller's word, not isolation between projects.
 //
+// Stopping: the owner stops a project (or all of them) here, without going through any session.
+//   inbox stop <PROJECT|--all> --reason TEXT    from then on: no next, no done, no task writes for it. Rows keep arriving
+//   inbox resume <PROJECT|--all>                only at a terminal: asks for the name to be typed. A session has no terminal
+//   inbox stops                                 what is stopped, since when, and why
+// The check is inside the same transaction as the write it guards (next, done, task writes), so none of those commits after
+// the stop. Everything else still writes: add, say, answer, route, release, escalate, and leases that end.
+// It binds only what goes through inbox: a session can still run git and gh on its own. That wall is the executor (later).
+//
 // A message body comes from outside. It is stored as text, bound as a parameter, and printed under a notice.
 // Settings: <home>/config.json. <home> is $INBOX_HOME, else ($CLAUDE_CONFIG_DIR or ~/.claude)/roles.
-// INBOX_NOW (ms since the epoch), INBOX_FAIL=add|cursor and INBOX_PAUSE=change|next exist only so the selftest can move the
-// clock, break a write, and hold a transaction open between its read and its write so two callers overlap.
+// INBOX_NOW (ms since the epoch), INBOX_FAIL=add|cursor|task and INBOX_PAUSE=change|next|task|task-begin exist only so the selftest can move the
+// clock, break a write, and hold a transaction open between its read and its write so two callers overlap (INBOX_PAUSE_DIR: see pause).
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { projectName, readRepos, readRouting } from "./repos.mjs";
@@ -149,6 +157,7 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS stops (project TEXT PRIMARY KEY, reason TEXT NOT NULL, stopped_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project TEXT NOT NULL,
@@ -241,7 +250,16 @@ const holds = (r) => {
   if (r.claim !== claim) refuse(`row ${r.id} is held under another claim: the lease ended and it was taken again, or the token is wrong`);
 };
 // Test seam: hold the transaction open between its read and its write, so a second caller has to wait for the lock.
-const pause = (where) => { if (process.env.INBOX_PAUSE === where) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600); };
+// With INBOX_PAUSE_DIR it says so (a file "paused") and waits for the test's "go" file instead of a fixed time,
+// so the test does not depend on how fast this process started.
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const pause = (where) => {
+  if (process.env.INBOX_PAUSE !== where) return;
+  const dir = process.env.INBOX_PAUSE_DIR;
+  if (!dir) { sleepMs(600); return; }
+  writeFileSync(join(dir, "paused"), where);
+  for (let i = 0; i < 1000 && !existsSync(join(dir, "go")); i++) sleepMs(10);
+};
 // Rows whose lease ended go back to new. Called inside a transaction.
 // Returns the ids it put back, so a watcher that never saw them as working still knows they came back.
 const expireLeases = (t) => {
@@ -252,6 +270,10 @@ const expireLeases = (t) => {
   return ids;
 };
 const row = (id) => db.prepare("SELECT * FROM items WHERE id = ?").get(id) ?? die(`no row ${id}`);
+// "*" stops every project. Read inside the transaction of the write it guards.
+const stopOf = (project) => db.prepare("SELECT project, reason, stopped_at FROM stops WHERE project IN (?, '*') ORDER BY project = '*' LIMIT 1").get(project);
+const stopText = (s) => `${s.project === "*" ? "every project" : s.project} is stopped by the owner since ${new Date(s.stopped_at).toISOString()} (${oneLine(s.reason)}). Only the owner resumes it`;
+const notStopped = (project) => { const s = stopOf(project); if (s) refuse(stopText(s)); };
 
 const show = (r) => console.log([
   `id: ${r.id}`, ...(r.claim ? [`claim: ${r.claim}`] : []), `target: ${r.target}`, ...(r.origin ? [`origin: ${r.origin}`] : []), `source: ${r.source}`, `trust: ${r.trust}`, `from: ${oneLine(r.sender)}`,
@@ -356,8 +378,10 @@ const revOf = () => {
 // Every task write goes through here: it reads the task, checks the revision and bumps it in one transaction.
 const changeTask = (id, project, work) => {
   try {
+    pause("task-begin"); // test seam: a stop that lands here, before the transaction, must still be seen
     return tx(() => {
       const t = taskOf(id, project);
+      notStopped(project);
       const rev = revOf();
       if (t.rev !== rev) refuse(`task ${id} is at revision ${t.rev}, not ${rev}: it changed since you read it. Read it again with task show`);
       pause("task");
@@ -408,6 +432,7 @@ const taskCommands = {
     const out = change(id, (r) => {
       takeRowFor(r);
       if (r.target !== project) refuse(`row ${r.id} is in ${r.target}, not ${project}`);
+      notStopped(project);
       const task = Number(db.prepare(`INSERT INTO tasks (project, title, repos, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`)
         // The row's own title came from outside; the task's title is the PM's words, or the reference.
         .run(project, oneLine(flags.title ?? refsOf(r)[0] ?? `row ${r.id}`).slice(0, 120), JSON.stringify([...new Set(repos)]), t, t).lastInsertRowid);
@@ -427,6 +452,7 @@ const taskCommands = {
     const out = change(id, (r) => {
       takeRowFor(r);
       if (r.target !== project) refuse(`row ${r.id} is in ${r.target}, not ${project}`);
+      notStopped(project);
       const task = taskOf(to, project);
       if (CLOSED.includes(task.state)) refuse(`task ${to} is ${task.state}. Make a new task instead`);
       recordSource(r, to, "attached", t);
@@ -524,7 +550,53 @@ const taskCommands = {
   },
 };
 
+const stopTarget = () => {
+  if (flags.all) return "*";
+  const p = positional[0] ?? die("give the project name, or --all");
+  if (!projects.some((x) => x.name === p)) die(`${p} is not a project in config.json`);
+  return p;
+};
+
 const commands = {
+  stop() {
+    const project = stopTarget();
+    // The reason is printed to every session of the project, so it is kept short.
+    const reason = oneLine(flags.reason ?? die("give --reason TEXT")).slice(0, 200);
+    if (!reason) die("--reason is empty");
+    // A second stop keeps the first one's time and reason: the first is the owner's account of why.
+    const kept = tx(() => {
+      const had = db.prepare("SELECT * FROM stops WHERE project = ?").get(project);
+      if (!had) db.prepare("INSERT INTO stops (project, reason, stopped_at) VALUES (?, ?, ?)").run(project, reason, now());
+      return had;
+    });
+    if (kept) { log("stop-again", { project, reason }); console.log(`already ${stopText(kept)}`); return; }
+    log("stop", { project, reason });
+    console.log(`stopped ${project === "*" ? "every project" : project}`);
+  },
+
+  // Resuming is the one step a session must not take for the owner. Until each project runs as its own OS user, this asks
+  // for a terminal and the name typed back. That is a speed bump, not a wall: a session can make a terminal (script(1)).
+  // The wall is the OS user that alone can write the database.
+  resume() {
+    const project = stopTarget();
+    if (!process.stdin.isTTY) die("resume is typed by the owner at a terminal. It does not run without one");
+    const want = project === "*" ? "all" : project;
+    process.stdout.write(`type ${want} to resume it: `);
+    const buf = Buffer.alloc(256);
+    const n = readSync(0, buf, 0, buf.length, null);
+    if (buf.subarray(0, n).toString("utf8").trim() !== want) die("the name did not match. Nothing was resumed");
+    const gone = tx(() => db.prepare("DELETE FROM stops WHERE project = ?").run(project).changes);
+    if (!gone) die(`${want} was not stopped`);
+    log("resume", { project });
+    console.log(`resumed ${want}`);
+  },
+
+  stops() {
+    for (const s of db.prepare("SELECT * FROM stops ORDER BY project").all()) {
+      console.log(`${s.project === "*" ? "all" : s.project}\t${new Date(s.stopped_at).toISOString()}\t${oneLine(s.reason)}`);
+    }
+  },
+
   task() {
     const sub = positional.shift();
     if (!taskCommands[sub]) die(`usage: inbox task <${Object.keys(taskCommands).join("|")}> ...`);
@@ -584,8 +656,11 @@ const commands = {
   next() {
     const target = targetOf();
     const t = now();
+    let stopped;
     const taken = tx(() => {
       expireLeases(t);
+      // The owner queue is never stopped: it is where the owner answers.
+      if (target !== "owner" && (stopped = stopOf(target))) return null;
       const r = db.prepare("SELECT * FROM items WHERE target = ? AND state = 'new' ORDER BY id LIMIT 1").get(target);
       if (!r) return null;
       pause("next");
@@ -593,6 +668,7 @@ const commands = {
       db.prepare("UPDATE items SET state = 'working', claimed_by = ?, claimed_at = ?, claim = ? WHERE id = ?").run(process.env.INBOX_WHO ?? "unknown", t, claim, r.id);
       return { ...r, claim };
     });
+    if (stopped) die(stopText(stopped));
     if (!taken) return;
     log("next", { id: taken.id, target });
     show(taken);
@@ -625,6 +701,8 @@ const commands = {
     const id = idOf();
     const target = change(id, (r) => {
       holds(r);
+      // Release and escalate still work while stopped: they hand the row back. Done would drop it.
+      if (r.target !== "owner") notStopped(r.target);
       db.prepare("DELETE FROM items WHERE id = ?").run(r.id);
       return r.target;
     });
@@ -664,8 +742,12 @@ const commands = {
     const target = targetOf();
     const printed = new Set();
     // A row that was taken and came back (release, or its lease ended) is printed again: it is waiting for someone once more.
+    let said = false;
     const sweep = () => {
       for (const id of tx(() => expireLeases(now()))) printed.delete(id);
+      const s = target === "owner" ? null : stopOf(target);
+      if (s) { if (!said) { console.log(`stopped\t${stopText(s)}`); said = true; } return; }
+      said = false;
       const waiting = db.prepare("SELECT id, trust, title FROM items WHERE target = ? AND state = 'new' ORDER BY id").all(target);
       for (const id of printed) if (!waiting.some((r) => r.id === id)) printed.delete(id);
       for (const r of waiting) {

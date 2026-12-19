@@ -29,10 +29,24 @@ const run = (args, { input, cwd = top, ...extra } = {}) =>
   spawnSync(process.execPath, [inboxJs, ...args], { cwd, input, encoding: "utf8", env: env(extra.env) });
 const runAsync = (args, extra) => new Promise((resolve) => {
   const child = spawn(process.execPath, [inboxJs, ...args], { cwd: top, env: env(extra) });
-  let out = "";
+  let out = "", errOut = "";
   child.stdout.on("data", (d) => { out += d; });
-  child.on("close", (status) => resolve({ status, stdout: out }));
+  child.stderr.on("data", (d) => { errOut += d; });
+  child.on("close", (status) => resolve({ status, stdout: out, stderr: errOut }));
 });
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// A caller held at INBOX_PAUSE: wait until it says it is there, then let it go when the test says so.
+const pausedAt = (where) => {
+  const dir = mkdtempSync(join(top, "pause-"));
+  return {
+    env: { INBOX_PAUSE: where, INBOX_PAUSE_DIR: dir },
+    async reached() {
+      for (let i = 0; i < 1000 && !existsSync(join(dir, "paused")); i++) await sleep(10);
+      assert.ok(existsSync(join(dir, "paused")), `the caller never reached ${where}`);
+    },
+    go() { writeFileSync(join(dir, "go"), ""); },
+  };
+};
 const add = (items, cursor, extra = {}) => run(["add", ...(extra.args ?? [])], { input: JSON.stringify({ items, cursor }), env: extra.env });
 const parsed = (result) => { assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
 const item = (key, over = {}) => ({ source: "slack", key, trust: "other", sender: "U1", title: `t-${key}`, body: "hello", ...over });
@@ -580,9 +594,106 @@ try {
     ok("a task may touch no repository, and keeps the owner's own words but no outside body");
   }
 
+  // stopping: the owner stops a project without any session; writes check it in their own transaction
+  {
+    const at = T0 + 30_000 * MIN;
+    const e = { INBOX_NOW: String(at) };
+    const db3 = () => new DatabaseSync(join(home, "queue", "queue.db"));
+    drain("alpha", at);
+    drain("beta", at);
+    // a task to write to, made before the stop
+    const pre = parsed(add([item("s0", { trust: "listed", body: "https://github.com/acme/alpha-app/issues/40" })])).added[0];
+    let out = takeUntil("alpha", pre.id, at);
+    assert.ok(out, "the row for the task was not taken");
+    const tk = parsed(run(["task", "new", String(pre.id), "--claim", claimOf(out), "--target", "alpha"], { env: e }));
+    // a row taken before the stop, to finish after it
+    const held = parsed(add([item("s1", { trust: "listed", body: "https://github.com/acme/alpha-app/issues/41" })])).added[0];
+    out = takeUntil("alpha", held.id, at);
+    assert.ok(out, "the held row was not taken");
+    const heldClaim = claimOf(out);
+
+    // a write that began before the stop finishes; the stop waits for it, and the next write is refused
+    const w1 = pausedAt("task");
+    const writing = runAsync(["task", "set", String(tk.task), "--rev", "1", "--next", "before", "--target", "alpha"], { ...e, ...w1.env });
+    await w1.reached(); // the writer is inside its transaction and holds the lock
+    const stopping = runAsync(["stop", "alpha", "--reason", "owner looks at it"], e);
+    await sleep(100);
+    w1.go();
+    const [wr, st] = await Promise.all([writing, stopping]);
+    assert.equal(wr.status, 0, `a write that held the lock before the stop commits: ${wr.stderr}`);
+    assert.equal(st.status, 0, st.stderr);
+    assert.match(run(["task", "set", String(tk.task), "--rev", "2", "--next", "after", "--target", "alpha"], { env: e }).stderr, /alpha is stopped by the owner since .* \(owner looks at it\)\. Only the owner resumes it/);
+    ok("a stop waits for the write already holding the lock, and refuses every write after it");
+    // a stop that lands after a writer started but before its transaction is still seen by that writer
+    { const d = db3(); try { d.exec("DELETE FROM stops"); } finally { d.close(); } } // start the race from no stop
+    const w2 = pausedAt("task-begin");
+    const starting = runAsync(["task", "set", String(tk.task), "--rev", "2", "--next", "racing", "--target", "alpha"], { ...e, ...w2.env });
+    await w2.reached(); // the writer has started and not yet begun its transaction
+    assert.equal(run(["stop", "alpha", "--reason", "owner looks at it"], { env: e }).status, 0);
+    w2.go();
+    const sr = await starting;
+    assert.equal(sr.status, 1);
+    assert.match(sr.stderr, /alpha is stopped by the owner/, "refused because of the stop, not for another reason");
+    ok("the stop is read inside the writer's transaction, not before it");
+
+    const later = parsed(add([item("s2", { trust: "listed", body: "https://github.com/acme/alpha-app/issues/42" })])).added[0];
+    assert.equal(later.target, "alpha", "rows keep arriving while stopped");
+    r = run(["next", "--target", "alpha"], { env: e });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /alpha is stopped/);
+    assert.equal(r.stdout, "");
+    assert.match(run(["watch", "--target", "alpha", "--once"], { env: e }).stdout, /^stopped\talpha is stopped/);
+    assert.match(run(["done", String(held.id), "--claim", heldClaim], { env: e }).stderr, /alpha is stopped/);
+    assert.match(run(["task", "attach", String(held.id), "--claim", heldClaim, "--to", String(tk.task), "--target", "alpha"], { env: e }).stderr, /alpha is stopped/);
+    assert.equal(run(["release", String(held.id), "--claim", heldClaim], { env: e }).status, 0, "release hands the row back while stopped");
+    { const d = db3(); try { assert.equal(d.prepare("SELECT state FROM items WHERE id = ?").get(held.id).state, "new"); } finally { d.close(); } }
+    assert.match(run(["task", "show", String(tk.task), "--target", "alpha"], { env: e }).stdout, /^next: before$/m, "reading is not stopped");
+    ok("while stopped: rows arrive, next gives nothing, done and task writes are refused, release and reading still work");
+
+    const b = parsed(add([item("s3", { body: "https://github.com/acme/beta-app/issues/1" })])).added[0];
+    assert.ok(takeUntil("beta", b.id, at), "another project is not stopped");
+    assert.equal(run(["stop", "--all", "--reason", "everything"], { env: e }).status, 0);
+    assert.match(run(["next", "--target", "beta"], { env: e }).stderr, /every project is stopped by the owner/);
+    parsed(run(["say", "--title", "o"], { input: "for the owner", env: e }));
+    assert.ok(run(["next", "--target", "owner"], { env: e }).stdout, "the owner queue is not stopped, even by --all");
+    assert.match(run(["watch", "--target", "owner", "--once"], { env: e }).stdout, /^(?!stopped)/, "nor is its watch");
+    assert.match(run(["stops"], { env: e }).stdout, /^all\t.*\teverything\nalpha\t.*\towner looks at it$/m);
+    assert.match(run(["stop", "alpha", "--reason", "x".repeat(500)], { env: e }).stdout, /^already alpha is stopped .* \(owner looks at it\)/, "a second stop says the first reason");
+    assert.match(run(["stops"], { env: e }).stdout, /^alpha\t\S+\towner looks at it$/m, "a second stop keeps the first reason in the database");
+    r = run(["stop", "beta", "--reason", "y".repeat(500)], { env: e });
+    assert.match(run(["stops"], { env: e }).stdout, new RegExp(`^beta\\t[^\\t]+\\t${"y".repeat(200)}$`, "m"), "a reason is cut to 200 characters");
+    ok("one project stops alone; --all stops every project; the owner queue stays open");
+
+    // resuming needs a terminal: a session's commands have none
+    r = run(["resume", "alpha"], { input: "alpha\n", env: e });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /typed by the owner at a terminal/);
+    assert.match(run(["stops"], { env: e }).stdout, /^alpha\t/m);
+    ok("resume refuses without a terminal, and the stop stays");
+
+    // with a terminal (script gives one), the typed name has to match
+    const script = spawnSync("script", ["--version"], { encoding: "utf8" });
+    if (script.status === 0 && /util-linux/.test(script.stdout)) {
+      const tty = (args, input) => spawnSync("script", ["-qec", [process.execPath, inboxJs, ...args].map((a) => `'${a}'`).join(" "), "/dev/null"],
+        { cwd: top, input, encoding: "utf8", env: env(e) });
+      tty(["resume", "alpha"], "beta\n");
+      assert.match(run(["stops"], { env: e }).stdout, /^alpha\t/m, "a wrong name resumes nothing");
+      tty(["resume", "alpha"], "alpha\n");
+      tty(["resume", "--all"], "all\n");
+      assert.match(run(["stops"], { env: e }).stdout, /^beta\t/m, "resume --all lifts only the --all stop; a project's own stays");
+      tty(["resume", "beta"], "beta\n");
+      assert.equal(run(["stops"], { env: e }).stdout, "");
+      assert.ok(takeUntil("alpha", later.id, at), "after resume, next gives rows again");
+      ok("at a terminal, resume needs the name typed back");
+    } else {
+      console.log("SKIP: no util-linux script here, so resume at a terminal was not exercised");
+      const d = db3(); try { d.exec("DELETE FROM stops"); } finally { d.close(); }
+    }
+  }
+
   // the log has one line per change and never a body
   const lines = readFileSync(join(home, "queue", "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  for (const event of ["add", "next", "done", "route", "escalate", "release", "lease-expired", "answer", "task-new", "task-attach", "task-set", "task-check", "task-criterion"]) {
+  for (const event of ["add", "next", "done", "route", "escalate", "release", "lease-expired", "answer", "task-new", "task-attach", "task-set", "task-check", "task-criterion", "stop"]) {
     assert.ok(lines.some((l) => l.event === event), `no ${event} line`);
   }
   assert.ok(!readFileSync(join(home, "queue", "log.jsonl"), "utf8").includes(secret));
