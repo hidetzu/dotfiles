@@ -93,6 +93,20 @@ if grep -q '^register {"name":"alpha"' <<<"$out" && grep -q '^trust owner rows: 
   && ! marked && [ "$(ledger_items)" = 0 ]; then
   pass "the migration dry run shows the plan and its sha256, and changes nothing"; else fail "migrate dry: $out"; fi
 
+# a process of the owner's whose fds the owner cannot read (setgid makes it not dumpable): passed over unless it is node
+mkdir -p /opt/sg && cp /usr/bin/sleep /usr/bin/node /opt/sg/ && chgrp nobody /opt/sg/sleep /opt/sg/node && chmod g+s /opt/sg/sleep /opt/sg/node
+sudo -u owner /opt/sg/sleep 30 & guarded=$!
+sleep 1
+if sudo -u owner find "/proc/$guarded/fd" -maxdepth 1 >/dev/null 2>&1; then fail "the setgid stand-in is readable; the check below proves nothing"; fi
+out=$(SUDO_USER=owner bash "$migrate" 2>&1 || true)
+kill "$guarded" 2>/dev/null; wait "$guarded" 2>/dev/null || true
+grep -q 'Open now' <<<"$out" && fail "an unreadable process that is not node stopped it: $out" || pass "an unreadable process that is not node is passed over"
+sudo -u owner bash -c 'exec 3</home/owner/.claude/roles/queue/queue.db; exec /opt/sg/node -e "setTimeout(() => {}, 30000)"' & guarded=$!
+sleep 1
+out=$(SUDO_USER=owner bash "$migrate" 2>&1 || true)
+kill "$guarded" 2>/dev/null; wait "$guarded" 2>/dev/null || true
+grep -q "unreadable-node:$guarded" <<<"$out" && pass "an unreadable node process is counted as holding the queue" || fail "unreadable node: $out"
+
 # anything holding the old queue open stops it, after the mark: the mark is taken back
 sudo -u owner bash -c 'exec 3</home/owner/.claude/roles/queue/queue.db; sleep 30' & holder=$!
 sleep 1

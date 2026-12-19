@@ -56,13 +56,15 @@ cleanup() { rm -r "$stage"; asowner rm -r "$otmp"; }
 trap cleanup EXIT
 
 # Anything of the owner's holding the old queue open could write after the copy, and a row would be lost or handled
-# twice. Looked for as the owner (root may not read other users' fds in a container); a process whose fds cannot be
-# read while it still runs stops it, since "not seen" is not "not open".
+# twice. Looked for as the owner (root may not read other users' fds in a container).
+# Some of the owner's processes guard their fds even from the owner (sshd-session, gpg-agent, systemd --user: they
+# are not dumpable). inbox runs only under node, so a node process whose fds cannot be read still stops it, since
+# "not seen" is not "not open"; any other unreadable process is not inbox and is passed over.
 holders() {
   asowner bash -c 'for p in /proc/[0-9]*; do
       [ -O "$p" ] || continue
       if out=$(find "$p/fd" -maxdepth 1 -lname "$1*" 2>/dev/null); then [ -z "$out" ] || echo "${p#/proc/}"
-      elif [ -d "$p" ]; then echo "unreadable:${p#/proc/}"; fi
+      elif [ -d "$p" ] && [ "$(cat "$p/comm" 2>/dev/null)" = node ]; then echo "unreadable-node:${p#/proc/}"; fi
     done' _ "$old/queue/queue.db" | tr '\n' ' '
 }
 
