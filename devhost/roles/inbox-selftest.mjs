@@ -685,6 +685,13 @@ try {
       assert.equal(run(["stops"], { env: e }).stdout, "");
       assert.ok(takeUntil("alpha", later.id, at), "after resume, next gives rows again");
       ok("at a terminal, resume needs the name typed back");
+      // the owner types after the prompt is up: the read has to wait for it, not fail because nothing is there yet
+      r = run(["stop", "alpha", "--reason", "typed later"], { env: e });
+      const typedLater = spawnSync("sh", ["-c", `(sleep 2; printf 'alpha\\n') | script -qec "'${process.execPath}' '${inboxJs}' resume alpha" /dev/null`],
+        { cwd: top, encoding: "utf8", env: env(e) });
+      assert.match(typedLater.stdout, /resumed alpha/, typedLater.stdout + typedLater.stderr);
+      assert.equal(run(["stops"], { env: e }).stdout, "");
+      ok("resume waits for the name to be typed");
     } else {
       console.log("SKIP: no util-linux script here, so resume at a terminal was not exercised");
       const d = db3(); try { d.exec("DELETE FROM stops"); } finally { d.close(); }
