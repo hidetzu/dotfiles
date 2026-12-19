@@ -33,16 +33,17 @@
 //   inbox stop <PROJECT|--all> --reason TEXT    from then on: no next, no done, no task writes for it. Rows keep arriving
 //   inbox resume <PROJECT|--all>                only at a terminal: asks for the name to be typed. A session has no terminal
 //   inbox stops                                 what is stopped, since when, and why
-// The check is inside the same transaction as the write it guards, so a write that commits after the stop does not exist.
+// The check is inside the same transaction as the write it guards (next, done, task writes), so none of those commits after
+// the stop. Everything else still writes: add, say, answer, route, release, escalate, and leases that end.
 // It binds only what goes through inbox: a session can still run git and gh on its own. That wall is the executor (later).
 //
 // A message body comes from outside. It is stored as text, bound as a parameter, and printed under a notice.
 // Settings: <home>/config.json. <home> is $INBOX_HOME, else ($CLAUDE_CONFIG_DIR or ~/.claude)/roles.
 // INBOX_NOW (ms since the epoch), INBOX_FAIL=add|cursor|task and INBOX_PAUSE=change|next|task|task-begin exist only so the selftest can move the
-// clock, break a write, and hold a transaction open between its read and its write so two callers overlap.
+// clock, break a write, and hold a transaction open between its read and its write so two callers overlap (INBOX_PAUSE_DIR: see pause).
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { projectName, readRepos, readRouting } from "./repos.mjs";
@@ -249,7 +250,16 @@ const holds = (r) => {
   if (r.claim !== claim) refuse(`row ${r.id} is held under another claim: the lease ended and it was taken again, or the token is wrong`);
 };
 // Test seam: hold the transaction open between its read and its write, so a second caller has to wait for the lock.
-const pause = (where) => { if (process.env.INBOX_PAUSE === where) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600); };
+// With INBOX_PAUSE_DIR it says so (a file "paused") and waits for the test's "go" file instead of a fixed time,
+// so the test does not depend on how fast this process started.
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const pause = (where) => {
+  if (process.env.INBOX_PAUSE !== where) return;
+  const dir = process.env.INBOX_PAUSE_DIR;
+  if (!dir) { sleepMs(600); return; }
+  writeFileSync(join(dir, "paused"), where);
+  for (let i = 0; i < 1000 && !existsSync(join(dir, "go")); i++) sleepMs(10);
+};
 // Rows whose lease ended go back to new. Called inside a transaction.
 // Returns the ids it put back, so a watcher that never saw them as working still knows they came back.
 const expireLeases = (t) => {
@@ -550,9 +560,16 @@ const stopTarget = () => {
 const commands = {
   stop() {
     const project = stopTarget();
-    const reason = oneLine(flags.reason ?? die("give --reason TEXT"));
+    // The reason is printed to every session of the project, so it is kept short.
+    const reason = oneLine(flags.reason ?? die("give --reason TEXT")).slice(0, 200);
     if (!reason) die("--reason is empty");
-    tx(() => db.prepare("INSERT INTO stops (project, reason, stopped_at) VALUES (?, ?, ?) ON CONFLICT(project) DO UPDATE SET reason = excluded.reason").run(project, reason, now()));
+    // A second stop keeps the first one's time and reason: the first is the owner's account of why.
+    const kept = tx(() => {
+      const had = db.prepare("SELECT * FROM stops WHERE project = ?").get(project);
+      if (!had) db.prepare("INSERT INTO stops (project, reason, stopped_at) VALUES (?, ?, ?)").run(project, reason, now());
+      return had;
+    });
+    if (kept) { log("stop-again", { project, reason }); console.log(`already ${stopText(kept)}`); return; }
     log("stop", { project, reason });
     console.log(`stopped ${project === "*" ? "every project" : project}`);
   },

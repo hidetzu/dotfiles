@@ -29,10 +29,24 @@ const run = (args, { input, cwd = top, ...extra } = {}) =>
   spawnSync(process.execPath, [inboxJs, ...args], { cwd, input, encoding: "utf8", env: env(extra.env) });
 const runAsync = (args, extra) => new Promise((resolve) => {
   const child = spawn(process.execPath, [inboxJs, ...args], { cwd: top, env: env(extra) });
-  let out = "";
+  let out = "", errOut = "";
   child.stdout.on("data", (d) => { out += d; });
-  child.on("close", (status) => resolve({ status, stdout: out }));
+  child.stderr.on("data", (d) => { errOut += d; });
+  child.on("close", (status) => resolve({ status, stdout: out, stderr: errOut }));
 });
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// A caller held at INBOX_PAUSE: wait until it says it is there, then let it go when the test says so.
+const pausedAt = (where) => {
+  const dir = mkdtempSync(join(top, "pause-"));
+  return {
+    env: { INBOX_PAUSE: where, INBOX_PAUSE_DIR: dir },
+    async reached() {
+      for (let i = 0; i < 1000 && !existsSync(join(dir, "paused")); i++) await sleep(10);
+      assert.ok(existsSync(join(dir, "paused")), `the caller never reached ${where}`);
+    },
+    go() { writeFileSync(join(dir, "go"), ""); },
+  };
+};
 const add = (items, cursor, extra = {}) => run(["add", ...(extra.args ?? [])], { input: JSON.stringify({ items, cursor }), env: extra.env });
 const parsed = (result) => { assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
 const item = (key, over = {}) => ({ source: "slack", key, trust: "other", sender: "U1", title: `t-${key}`, body: "hello", ...over });
@@ -599,18 +613,27 @@ try {
     const heldClaim = claimOf(out);
 
     // a write that began before the stop finishes; the stop waits for it, and the next write is refused
-    const writing = runAsync(["task", "set", String(tk.task), "--rev", "1", "--next", "before", "--target", "alpha"], { ...e, INBOX_PAUSE: "task" });
-    await new Promise((resolve) => setTimeout(resolve, 300)); // inside the 600 ms pause, after the writer took the lock
-    assert.equal(run(["stop", "alpha", "--reason", "owner looks at it"], { env: e }).status, 0);
-    assert.equal((await writing).status, 0, "a write that held the lock before the stop commits");
+    const w1 = pausedAt("task");
+    const writing = runAsync(["task", "set", String(tk.task), "--rev", "1", "--next", "before", "--target", "alpha"], { ...e, ...w1.env });
+    await w1.reached(); // the writer is inside its transaction and holds the lock
+    const stopping = runAsync(["stop", "alpha", "--reason", "owner looks at it"], e);
+    await sleep(100);
+    w1.go();
+    const [wr, st] = await Promise.all([writing, stopping]);
+    assert.equal(wr.status, 0, `a write that held the lock before the stop commits: ${wr.stderr}`);
+    assert.equal(st.status, 0, st.stderr);
     assert.match(run(["task", "set", String(tk.task), "--rev", "2", "--next", "after", "--target", "alpha"], { env: e }).stderr, /alpha is stopped by the owner since .* \(owner looks at it\)\. Only the owner resumes it/);
     ok("a stop waits for the write already holding the lock, and refuses every write after it");
     // a stop that lands after a writer started but before its transaction is still seen by that writer
     { const d = db3(); try { d.exec("DELETE FROM stops"); } finally { d.close(); } } // start the race from no stop
-    const starting = runAsync(["task", "set", String(tk.task), "--rev", "2", "--next", "racing", "--target", "alpha"], { ...e, INBOX_PAUSE: "task-begin" });
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    const w2 = pausedAt("task-begin");
+    const starting = runAsync(["task", "set", String(tk.task), "--rev", "2", "--next", "racing", "--target", "alpha"], { ...e, ...w2.env });
+    await w2.reached(); // the writer has started and not yet begun its transaction
     assert.equal(run(["stop", "alpha", "--reason", "owner looks at it"], { env: e }).status, 0);
-    assert.equal((await starting).status, 1, "a writer that had not begun its transaction when the stop landed is refused");
+    w2.go();
+    const sr = await starting;
+    assert.equal(sr.status, 1);
+    assert.match(sr.stderr, /alpha is stopped by the owner/, "refused because of the stop, not for another reason");
     ok("the stop is read inside the writer's transaction, not before it");
 
     const later = parsed(add([item("s2", { trust: "listed", body: "https://github.com/acme/alpha-app/issues/42" })])).added[0];
@@ -635,6 +658,9 @@ try {
     assert.ok(run(["next", "--target", "owner"], { env: e }).stdout, "the owner queue is not stopped, even by --all");
     assert.match(run(["watch", "--target", "owner", "--once"], { env: e }).stdout, /^(?!stopped)/, "nor is its watch");
     assert.match(run(["stops"], { env: e }).stdout, /^all\t.*\teverything\nalpha\t.*\towner looks at it$/m);
+    assert.match(run(["stop", "alpha", "--reason", "x".repeat(500)], { env: e }).stdout, /^already alpha is stopped .* \(owner looks at it\)/, "a second stop keeps the first reason");
+    r = run(["stop", "beta", "--reason", "y".repeat(500)], { env: e });
+    assert.match(run(["stops"], { env: e }).stdout, new RegExp(`^beta\\t[^\\t]+\\t${"y".repeat(200)}$`, "m"), "a reason is cut to 200 characters");
     ok("one project stops alone; --all stops every project; the owner queue stays open");
 
     // resuming needs a terminal: a session's commands have none
@@ -653,6 +679,8 @@ try {
       assert.match(run(["stops"], { env: e }).stdout, /^alpha\t/m, "a wrong name resumes nothing");
       tty(["resume", "alpha"], "alpha\n");
       tty(["resume", "--all"], "all\n");
+      assert.match(run(["stops"], { env: e }).stdout, /^beta\t/m, "resume --all lifts only the --all stop; a project's own stays");
+      tty(["resume", "beta"], "beta\n");
       assert.equal(run(["stops"], { env: e }).stdout, "");
       assert.ok(takeUntil("alpha", later.id, at), "after resume, next gives rows again");
       ok("at a terminal, resume needs the name typed back");
