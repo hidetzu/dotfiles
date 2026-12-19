@@ -166,6 +166,9 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 | `inbox route <id> --to PROJECT` | オーナー | オーナーのキューの行を、プロジェクトに渡す |
 | `inbox list [--target T]` | 誰でも | state と理由ごとの件数。本文は出さない |
 | `inbox watch [--target T] [--once]` | PM | 新しい行ごとに 1 行を出す |
+| `inbox stop <PROJECT\|--all> --reason 文` | オーナー（頼まれたらどの役も） | 案件を止める。止めたあとは、その案件の `next`、`done`、タスクの書き込みを拒む。行は届き続ける。`release`、`escalate`、読むことはできる。オーナーのキューは止まらない |
+| `inbox resume <PROJECT\|--all>` | オーナーだけ | 端末で、案件の名前（`--all` は `all`）を打ち返して再開する。端末がなければ動かない |
+| `inbox stops` | 誰でも | 止まっている案件、いつから、理由 |
 | `inbox task new <id> --claim TOKEN [--repo 名前...] [--title 題] [--criterion 文...]` | PM | 取った行をタスクにする。タスクの作成、元の行の出所の記録、行の削除を 1 つのトランザクションで。`--repo` はタスクが触るリポジトリの名前で、触らない依頼（質問、調査）では省く |
 | `inbox task attach <id> --claim TOKEN --to タスク` | PM | 取った行を、未完了のタスクに足す。行は消える |
 | `inbox task show <タスク>` | PM | タスク、元の行、合格条件ごとの結果と証拠、ゴール（すべて met のときだけ `met`）を出す |
@@ -176,6 +179,9 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 
 - `--target` を省くと、今のディレクトリのプロジェクトになる。オーナーのキューは `--target owner`。
 - `working` のまま `leaseMinutes` を過ぎた行は、次の `next` で `new` に戻り、トークンが替わる。セッションが途中で終わっても、依頼は消えない。
+- **停止は、それが守る書き込みと同じトランザクションの中で確かめる。** 停止より先にロックを取っていた書き込みは終わり、停止はそれを待つ。停止のあとの書き込みはない。
+- **停止が縛るのは `inbox` を通るものだけ。** セッションは `git` や `gh` を自分で動かせる。それを止める壁は、書き込みの資格情報を持つ実行係（まだない）。
+- **`resume` の端末は壁ではない。** セッションも `script` などで端末を作れる。案件ごとの OS ユーザーで、データベースに書けるのを入口だけにするまでは、取り決め。
 - **タスクの書き込みは、読んだときの版（`--rev`。`task show` が出す）を要る。** その間に誰かが書き換えていれば拒む。
 - `next` は、取った行と同じ Issue・PR（GitHub の `issues/N` と `pull/N` は同じ番号）を指す未完了のタスクを、本文のあとに `candidate:` の行で出す。足すかどうかは PM が決める。題名だけでは候補にしない。
 - タスクにした行のキーは、`seenDays` を過ぎても `seen` に残る。同じイベントがあとから届いても、行もタスクも増えない。
