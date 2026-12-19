@@ -38,7 +38,7 @@
 //
 // A message body comes from outside. It is stored as text, bound as a parameter, and printed under a notice.
 // Settings: <home>/config.json. <home> is $INBOX_HOME, else ($CLAUDE_CONFIG_DIR or ~/.claude)/roles.
-// INBOX_NOW (ms since the epoch), INBOX_FAIL=add|cursor and INBOX_PAUSE=change|next exist only so the selftest can move the
+// INBOX_NOW (ms since the epoch), INBOX_FAIL=add|cursor|task and INBOX_PAUSE=change|next|task|task-begin exist only so the selftest can move the
 // clock, break a write, and hold a transaction open between its read and its write so two callers overlap.
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -368,6 +368,7 @@ const revOf = () => {
 // Every task write goes through here: it reads the task, checks the revision and bumps it in one transaction.
 const changeTask = (id, project, work) => {
   try {
+    pause("task-begin"); // test seam: a stop that lands here, before the transaction, must still be seen
     return tx(() => {
       const t = taskOf(id, project);
       notStopped(project);

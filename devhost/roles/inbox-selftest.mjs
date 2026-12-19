@@ -605,6 +605,13 @@ try {
     assert.equal((await writing).status, 0, "a write that held the lock before the stop commits");
     assert.match(run(["task", "set", String(tk.task), "--rev", "2", "--next", "after", "--target", "alpha"], { env: e }).stderr, /alpha is stopped by the owner since .* \(owner looks at it\)\. Only the owner resumes it/);
     ok("a stop waits for the write already holding the lock, and refuses every write after it");
+    // a stop that lands after a writer started but before its transaction is still seen by that writer
+    { const d = db3(); try { d.exec("DELETE FROM stops"); } finally { d.close(); } } // start the race from no stop
+    const starting = runAsync(["task", "set", String(tk.task), "--rev", "2", "--next", "racing", "--target", "alpha"], { ...e, INBOX_PAUSE: "task-begin" });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(run(["stop", "alpha", "--reason", "owner looks at it"], { env: e }).status, 0);
+    assert.equal((await starting).status, 1, "a writer that had not begun its transaction when the stop landed is refused");
+    ok("the stop is read inside the writer's transaction, not before it");
 
     const later = parsed(add([item("s2", { trust: "listed", body: "https://github.com/acme/alpha-app/issues/42" })])).added[0];
     assert.equal(later.target, "alpha", "rows keep arriving while stopped");
