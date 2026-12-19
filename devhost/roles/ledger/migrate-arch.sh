@@ -41,8 +41,9 @@ old=$ownerhome/.claude/roles
 [ -f "$old/config.json" ] || die "$old/config.json is missing: nothing to move"
 [ ! -e "$old/MOVED" ] || die "$old/MOVED exists: already moved ($(cat "$old/MOVED"))"
 
-# Anything holding the old queue open could write after the copy, and a row would be handled twice.
-holders=$(find /proc/[0-9]*/fd -lname "$old/queue/queue.db*" 2>/dev/null | cut -d/ -f3 | sort -u | tr '\n' ' ' || true)
+# Anything holding the old queue open could write after the copy, and a row would be handled twice. Looked for as the
+# owner: only the owner's processes can write the file, and root may not read other users' fds (in a container).
+holders=$(sudo -u "$owner" find /proc/[0-9]*/fd -maxdepth 1 -lname "$old/queue/queue.db*" 2>/dev/null | cut -d/ -f3 | sort -u | tr '\n' ' ' || true)
 [ -z "$holders" ] || die "the old queue is open in process(es) $holders(ps -p ...). Stop the role sessions and slack-watch first"
 
 # Everything is read as the owner, with the ledger's root-owned code, and written by root into its own folder.
