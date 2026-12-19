@@ -130,7 +130,7 @@ done
 cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 ```
 
-- pm と intake の雛形の `allow` は、台帳の入口 `Bash(/usr/local/lib/roles-ledger/roles-inbox:*)` だけ。dispatcher と reviewer の `allow` は空（キューを使うのは、頼まれたときの `inbox stop` だけなので、毎回聞く。オーナーの決め、2026-12-19）。Claude Code の設定は `Bash(sudo:*)` を拒むので、役は `sudo` を打てない。そのため、台帳の入口は、`setup-arch.sh` が入れる root の持ち物のコマンドにし、そのパスだけを許す（root の持ち物なので、セッションは中身を変えられない。オーナーの決め、2026-12-19）。ほかの操作は、このままではすべて毎回聞く。`start-role` は、台帳を使う pm と intake の設定に入口の `allow` がなければ、起動のときに知らせる。聞かずに進めてよい操作は、オーナーが `allow` に足す（roles.md の「マージと push」）。足してよいのは作業ブランチの push と draft の PR の作成までで、マージ（`gh pr merge`）と `gh pr ready` は書かない。自動マージのあるリポジトリでは、draft でない PR の枝への push も書かない。draft の PR の作成は `Bash(gh pr create --draft *)` と書く（`--draft` が先頭の形だけに当たり、ほかの形は聞くほうに倒れる）。`--draft` のない `Bash(gh pr create *)` や `--draft=false` は、draft でない PR の作成も通すので書かない。この書き方の当たり方は測っていない。roles.md の「必ず止まる」に当たる操作は、`allow` に書いても聞く。force push やデフォルトブランチへの直接の push などは、聞いても使わない。
+- pm と intake の雛形の `allow` は、台帳の入口 `Bash(/usr/local/lib/roles-ledger/roles-inbox:*)` だけ。dispatcher と reviewer の `allow` は空（キューを使うのは、頼まれたときの `inbox stop` だけなので、毎回聞く。オーナーの決め、2026-12-19）。Claude Code の設定は `Bash(sudo:*)` を拒むので、役は `sudo` を打てない。そのため、台帳の入口は、`setup-arch.sh` が入れる root の持ち物のコマンドにし、そのパスだけを許す（root の持ち物なので、セッションは中身を変えられない。オーナーの決め、2026-12-19）。ほかの操作は、このままではすべて毎回聞く。`start-role` は、台帳を使う pm と intake の設定に入口の `allow` がなければ、起動のときに知らせる。聞かずに進めてよい操作は、オーナーが `allow` に足す（roles.md の「マージと push」）。足してよいのは作業ブランチの push と draft の PR の作成まで。マージ（`gh pr merge`）と `gh pr ready` は、案件ごとにマージを許すときだけ、その案件の pm の設定に書く（roles.md の「案件ごとのマージの許可」。オーナーの決め、2026-12-19）。雛形には書かない。自動マージのあるリポジトリでは、draft でない PR の枝への push も書かない。draft の PR の作成は `Bash(gh pr create --draft *)` と書く（`--draft` が先頭の形だけに当たり、ほかの形は聞くほうに倒れる）。`--draft` のない `Bash(gh pr create *)` や `--draft=false` は、draft でない PR の作成も通すので書かない。この書き方の当たり方は測っていない。roles.md の「必ず止まる」に当たる操作は、`allow` に書いても聞く。force push やデフォルトブランチへの直接の push などは、聞いても使わない。
 - 全役に共通の `deny`（4 つの雛形で同じ。selftest が pm のものと突き合わせる）：
   - force push（フラグが前でも後ろでも、`+` つきの refspec も）と、`--mirror`・`--prune`（リモートのブランチを消しうる）
   - `git -C`、`--git-dir`、`--work-tree`、`-c` を挟んだ push（この形はほかの規則に当たらないため、まとめて止める。push は clone の中で `git push …` と書く）
@@ -150,7 +150,7 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 
 ほかにも当たらない書き方は残る。たとえば、引数なしの `git push` で上流が `main` のとき、別名（`git config alias`）やスクリプトの中から push すること、Bash の中でファイルを書くこと（`echo > file`）。`main` を守る本当の壁は GitHub のブランチ保護で、`deny` はその手前の 1 枚。
 
-マージを毎回聞くことも、`allow` に push を書くことも、決まりであって壁ではない。セッションは GitHub に書き込める資格情報を持っているので、`allow` にないマージも、確認の画面で通せば実行できる。壁にするには、書き込みの資格情報を AI のセッションから外す必要がある（まだない）。
+マージを毎回聞くことも、案件ごとにマージを許す範囲も、`allow` に push を書くことも、決まりであって壁ではない。セッションは GitHub に書き込める資格情報を持っているので、`allow` にないマージも、確認の画面で通せば実行できる。壁にするには、書き込みの資格情報を AI のセッションから外す必要がある（まだない）。
 
 確かめたこと（使い捨てのリポジトリとローカルの bare origin、Claude Code 2.1.353、haiku、各 1 回、`dontAsk`）。`dontAsk` は `allow` にないものをすべて拒むので、測るときは雛形の `deny` に `allow: Bash(git push *)、Bash(git -C *)、Edit(//**)、Read(//**)` を足した。止まったものは `deny` で止まった：
 
