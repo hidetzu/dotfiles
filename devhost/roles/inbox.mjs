@@ -52,6 +52,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { isatty } from "node:tty";
 import { join } from "node:path";
 import { projectName, readRepos, readRouting, UNSAFE } from "./repos.mjs";
 import { moved } from "./ledger.mjs";
@@ -604,7 +605,9 @@ const commands = {
   // The wall is the OS user that alone can write the database.
   resume() {
     const project = stopTarget();
-    if (!process.stdin.isTTY) die("resume is typed by the owner at a terminal. It does not run without one");
+    // isatty, not process.stdin.isTTY: touching process.stdin opens it as a stream, which makes fd 0 non-blocking, and
+    // the read below then fails with EAGAIN until the owner has typed (seen at a real terminal, 2026-12-19).
+    if (!isatty(0)) die("resume is typed by the owner at a terminal. It does not run without one");
     const want = project === "*" ? "all" : project;
     process.stdout.write(`type ${want} to resume it: `);
     const buf = Buffer.alloc(256);
