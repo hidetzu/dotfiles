@@ -12,6 +12,8 @@
 //   inbox done <id> --claim TOKEN          remove a working row (its key stays in seen)
 //   inbox release <id> --claim TOKEN       working -> new
 //   inbox escalate <id> --reason TEXT --claim TOKEN    a working row -> the owner queue
+//   inbox ask --reason TEXT [--title T]    a project's question with no row behind it (a dispatcher's decision, a merge
+//                                          the pm started) -> the owner queue. trust is session, never owner
 //
 // The token is printed by `next` and is only a handle on that one taking. If the lease ends and someone else takes the
 // row, the first holder's token no longer matches, so it cannot remove or move a row that is now someone else's.
@@ -41,7 +43,7 @@
 //                                               copies the rows of an old queue into this one, which must hold none;
 //                                               never the old file itself (ledger/migrate-arch.sh)
 // The check is inside the same transaction as the write it guards (next, done, task writes), so none of those commits after
-// the stop. Everything else still writes: add, say, answer, route, release, escalate, and leases that end.
+// the stop. Everything else still writes: add, say, answer, route, release, escalate, ask, and leases that end.
 // It binds only what goes through inbox: a session can still run git and gh on its own. That wall is the executor (later).
 //
 // A message body comes from outside. It is stored as text, bound as a parameter, and printed under a notice.
@@ -858,6 +860,21 @@ const commands = {
       return r.target;
     });
     log("escalate", { id, from, reason: oneLine(reason) });
+  },
+
+  // A question with no row to escalate. It reads as the session's words, not the owner's: source and trust are
+  // "session", so it never counts as the owner's say. origin is the caller's project, so answer goes back there.
+  ask() {
+    const reason = flags.reason ?? die("give --reason TEXT");
+    const from = targetOf();
+    if (from === "owner") die("ask is for a project's session: give --target PROJECT or run it in a work directory");
+    const t = now();
+    const text = oneLine(reason);
+    const id = Number(db.prepare(`INSERT INTO items (target, source, key, trust, sender, title, links, reason, body, origin, created_at)
+      VALUES ('owner', 'session', ?, 'session', ?, ?, '[]', ?, ?, ?, ?)`).run(`ask:${randomBytes(8).toString("hex")}`,
+      process.env.INBOX_WHO ?? "unknown", oneLine(flags.title ?? reason).slice(0, 80), `escalated: ${text}`, reason, from, t).lastInsertRowid);
+    log("ask", { id, from, reason: text });
+    console.log(JSON.stringify({ id, from }));
   },
 
   list() {
