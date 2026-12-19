@@ -1,6 +1,8 @@
 {
   "permissions": {
-    "allow": [],
+    "allow": [
+      "Bash(/usr/local/lib/roles-ledger/roles-inbox:*)"
+    ],
     "deny": [
       "Bash(git push --force*)",
       "Bash(git push -f*)",

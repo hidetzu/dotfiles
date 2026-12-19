@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const script = (file) => fileURLToPath(new URL(file, import.meta.url));
@@ -45,17 +45,35 @@ try {
   assert.match(intakeDry.stdout, /request queue tool is .*inbox\.mjs/);
   // once the ledger is installed, sessions are told its wrapper instead of inbox.mjs
   {
-    const fake = join(top, "inbox-user");
+    const lib = join(top, "ledger-lib");
+    mkdirSync(lib);
+    const fake = join(lib, "inbox-user");
     writeFileSync(fake, "");
     const { INBOX_HOME: _h, ...rest } = env;
     const ledgerEnv = { ...rest, CLAUDE_CONFIG_DIR: join(top, "config"), INBOX_LEDGER_WRAPPER: fake };
+    const dryAs = (role) => spawnSync(process.execPath, [script("start-role.mjs"), role, "--dry-run"], { cwd: work, encoding: "utf8", env: ledgerEnv });
+    // installed before the entry existed: the session would be told a command that is not there
+    assert.match(dryAs("pm").stderr, /roles-inbox is missing: the ledger was installed before it had one/);
+    writeFileSync(join(lib, "roles-inbox"), "");
     for (const role of ["pm", "intake"]) {
-      const out = spawnSync(process.execPath, [script("start-role.mjs"), role, "--dry-run"], { cwd: work, encoding: "utf8", env: ledgerEnv });
+      const out = dryAs(role);
       assert.equal(out.status, 0, out.stderr);
-      assert.ok(out.stdout.includes("request queue tool is the command `sudo -n -u roles-ledger " + fake + "`"), out.stdout);
-      assert.doesNotMatch(out.stdout, /inbox\.mjs/);
+      assert.ok(out.stdout.includes("request queue tool is the command `" + join(lib, "roles-inbox") + "` (the ledger; give it the inbox arguments, and never type sudo yourself)"), out.stdout);
+      assert.doesNotMatch(out.stdout, /inbox\.mjs|sudo -n/);
     }
-    ok("with the ledger installed, pm and intake are told its wrapper, not inbox.mjs");
+    // a settings file copied before the entry existed: the start says so (and still starts)
+    const pmSettings = join(top, "config", "roles", "projects", "日本語フォルダ", "pm.settings.json");
+    mkdirSync(dirname(pmSettings), { recursive: true });
+    writeFileSync(pmSettings, JSON.stringify({ permissions: { allow: [], deny: [] } }));
+    let out = dryAs("pm");
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stderr, /pm\.settings\.json does not allow Bash\(.*ledger-lib\/roles-inbox:\*\), so each inbox call will ask/);
+    writeFileSync(pmSettings, JSON.stringify({ permissions: { allow: [`Bash(${join(lib, "roles-inbox")}:*)`], deny: [] } }));
+    out = dryAs("pm");
+    assert.doesNotMatch(out.stderr, /does not allow/);
+    assert.doesNotMatch(dryAs("reviewer").stderr, /does not allow/, "reviewer does not use the queue");
+    rmSync(join(top, "config", "roles", "projects"), { recursive: true });
+    ok("with the ledger installed, pm and intake are told its root entry (no sudo to type), a missing entry stops the start, and settings that do not allow it are pointed out");
   }
   assert.match(run("start-role.mjs", "intake", "--model", "opus", "--remote", "--dry-run").stdout, /"--model" "opus" "--remote-control" "intake"/);
   // start-roles opens one WezTerm tab per role through `wezterm cli`; a stand-in wezterm records what it was asked
@@ -83,6 +101,9 @@ if (sub === "list") {
 `);
     chmodSync(join(bin, "wezterm"), 0o755);
     const config = join(top, "config");
+    // an old queue that has not moved, so start-role in the tab stays off a ledger this machine may have installed
+    mkdirSync(join(config, "roles"), { recursive: true });
+    writeFileSync(join(config, "roles", "config.json"), '{"projects": []}\n');
     const roles = (extra, ...args) => {
       rmSync(calls, { force: true });
       rmSync(spawnedFile, { force: true });
@@ -242,6 +263,10 @@ if (sub === "list") {
   // This checks the words of the rules, not that Claude Code matches them.
   const own = { pm: [], dispatcher: ["Bash(gh pr merge*)"], reviewer: ["Bash(git push*)", "Bash(git commit*)", "Bash(gh pr merge*)"],
     intake: ["Bash(git push*)", "Bash(git commit*)", "Bash(gh pr merge*)", "Edit(//**)"] };
+  const { INBOX_LEDGER_WRAPPER: _w, ...noSeam } = process.env;
+  const entry = execFileSync(process.execPath, ["--input-type=module", "-e",
+    `import { sessionEntry } from ${JSON.stringify(script("ledger.mjs"))}; console.log(sessionEntry())`], { encoding: "utf8", env: noSeam }).trim();
+  assert.equal(entry, "/usr/local/lib/roles-ledger/roles-inbox");
   const denyOf = (role) => JSON.parse(readFileSync(script(`settings/${role}.settings.json`), "utf8")).permissions;
   const shared = denyOf("pm").deny;
   for (const rule of ["Bash(git push * --force*)", "Bash(git push * main)", "Bash(git -C * push*)",
@@ -250,7 +275,9 @@ if (sub === "list") {
   }
   for (const [role, extra] of Object.entries(own)) {
     const permissions = denyOf(role);
-    assert.deepEqual(permissions.allow, [], `${role}: the template approves nothing in advance yet`);
+    // pm and intake use the queue, and only they allow the ledger's entry: the very path ledger.mjs tells sessions
+    assert.deepEqual(permissions.allow, ["pm", "intake"].includes(role) ? [`Bash(${entry}:*)`] : [],
+      `${role}: the template approves only the ledger's entry, and only for pm and intake`);
     assert.deepEqual(permissions.deny.filter((r) => !extra.includes(r)), shared, `${role}: the shared denies differ from pm's`);
     for (const rule of extra) assert.ok(permissions.deny.includes(rule), `${role} lacks ${rule}`);
     assert.equal(new Set(permissions.deny).size, permissions.deny.length, `${role} repeats a rule`);

@@ -30,7 +30,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inboxCommand } from "./ledger.mjs";
+import { inboxCommand, ledgerInstalled, sessionEntry } from "./ledger.mjs";
 import { projectName, readRepos, UNSAFE } from "./repos.mjs";
 
 const die = (why) => { process.stderr.write(`start-role: ${why}\n`); process.exit(1); };
@@ -84,8 +84,21 @@ const settingsFor = (file) => {
 
 // What a session is told to run for `inbox`: the ledger's wrapper once installed, else inbox.mjs with node.
 const queueTool = () => {
-  const [cmd, ...args] = inboxCommand(here);
-  return cmd === process.execPath ? `${slash(args[0])}; run it with node` : `the command \`${[cmd, ...args].join(" ")}\` (the ledger; give it the inbox arguments)`;
+  if (ledgerInstalled()) {
+    const entry = sessionEntry();
+    if (!existsSync(entry)) die(`${entry} is missing: the ledger was installed before it had one. Run setup-arch.sh --apply again`);
+    return `the command \`${entry}\` (the ledger; give it the inbox arguments, and never type sudo yourself)`;
+  }
+  return `${slash(inboxCommand(here)[1])}; run it with node`;
+};
+// A settings file copied before the entry existed does not allow it: the session would then be asked every time.
+// Told at the start, so the owner sees the missing line instead of a stream of prompts.
+const entryAllowed = (file) => {
+  if (!ledgerInstalled() || engine !== "claude") return;
+  const rule = `Bash(${sessionEntry()}:*)`;
+  let allow = [];
+  try { allow = JSON.parse(readFileSync(file, "utf8")).permissions?.allow ?? []; } catch { /* absent or checked by settingsFor */ }
+  if (!allow.includes(rule)) note(`${slash(file)} does not allow ${rule}, so each inbox call will ask. Add it to allow`);
 };
 
 if (role === "intake") {
@@ -97,6 +110,7 @@ if (role === "intake") {
     + `The request queue tool is ${inbox}. Run its projects command to see the projects. Then wait for the owner.`;
   const args = ["-n", "intake", "--model", model || "sonnet", ...withRemote("intake"),
     ...settingsFor(join(home, "intake.settings.json")), prompt];
+  entryAllowed(join(home, "intake.settings.json"));
   if (dry) {
     console.log(`directory: ${work} (the intake session belongs to no project)`);
     console.log(`command:   claude ${args.map((a) => JSON.stringify(a)).join(" ")}`);
@@ -138,6 +152,7 @@ const prompt = `You are the ${role} session, named ${name}. Read the file ${rule
 
 if (project.startsWith(".")) die("the project name may not start with a dot. Give another with --project");
 const settings = settingsFor(join(home, "projects", project, `${role}.settings.json`));
+if (role === "pm") entryAllowed(join(home, "projects", project, `${role}.settings.json`));
 const args = engine === "claude" ? ["-n", name, ...withRemote(name), ...settings, prompt]
   : role === "reviewer" ? ["--sandbox", "read-only", prompt]
   : [prompt];
