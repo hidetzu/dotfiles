@@ -93,6 +93,7 @@ if (sub === "list") {
   process.stdout.write(JSON.stringify([...JSON.parse(process.env.STUB_LIST || "[]"), ...(close ? [] : panes.map((pane_id) => ({ pane_id, tab_title: "" })))]));
 } else if (sub === "spawn" || sub === "split-pane") {
   if (fail === "spawn") { process.stderr.write("cannot spawn\\n"); process.exit(1); }
+  if (fail === "split" && sub === "split-pane" && process.argv.join(" ").endsWith("start-role.mjs dispatcher")) { process.stderr.write("cannot split\\n"); process.exit(1); }
   if (fail === "pane") { process.stdout.write("oops"); process.exit(0); }
   const id = 100 + panes.length;
   fs.appendFileSync(${JSON.stringify(spawnedFile)}, id + "\\n");
@@ -100,7 +101,8 @@ if (sub === "list") {
 } else if (sub === "set-tab-title" && fail === "title") process.exit(1);
 `);
     chmodSync(join(bin, "wezterm"), 0o755);
-    // the process list start-roles sees: the real one plus STUB_PS lines, without this machine's own claude sessions
+    // the process list start-roles sees (found first on PATH): the real one plus STUB_PS lines, without this machine's
+    // own intake
     writeFileSync(join(bin, "ps"), `#!/bin/sh\ncommand -p ps "$@" | grep -v ' -n intake' ; [ -n "$STUB_PS" ] && printf '%s\\n' "$STUB_PS"\nexit 0\n`);
     chmodSync(join(bin, "ps"), 0o755);
     const config = join(top, "config");
@@ -112,7 +114,7 @@ if (sub === "list") {
       rmSync(spawnedFile, { force: true });
       const r = spawnSync(process.execPath, [script("start-roles.mjs"), ...args], { cwd: work, encoding: "utf8",
         env: { ...env, PATH: `${bin}:${process.env.PATH}`, WEZTERM_UNIX_SOCKET: "x", CLAUDE_CONFIG_DIR: config,
-          SLACK_USER_TOKEN: "xoxp-secret", START_ROLES_SETTLE_MS: "50", START_ROLES_PS: join(bin, "ps"), ...extra } });
+          SLACK_USER_TOKEN: "xoxp-secret", START_ROLES_SETTLE_MS: "50", ...extra } });
       return { ...r, calls: existsSync(calls) ? readFileSync(calls, "utf8") : "" };
     };
     const all = roles({});
@@ -130,6 +132,24 @@ if (sub === "list") {
     assert.doesNotMatch(all.calls, /xoxp-secret|SLACK_USER_TOKEN|INBOX_HOME/);
     assert.doesNotMatch(all.calls, /intake/);
     ok("start-roles lays pm, dispatcher and reviewer out in one tab named after the project, under env -i, and no token goes along");
+    // pm runs already: dispatcher opens the new tab (named after the project), reviewer goes below it
+    const pmRuns = roles({ STUB_PS: "claude -n 日本語フォルダ-pm x" });
+    assert.equal(pmRuns.status, 0, pmRuns.stderr);
+    assert.doesNotMatch(pmRuns.calls, /start-role\.mjs pm$/m);
+    assert.match(pmRuns.calls, /^cli spawn --cwd .*start-role\.mjs dispatcher$/m);
+    assert.match(pmRuns.calls, /^cli split-pane --pane-id 100 --bottom --percent 50 --cwd .*start-role\.mjs reviewer$/m);
+    assert.match(pmRuns.calls, /^cli set-tab-title --pane-id 100 日本語フォルダ$/m);
+    assert.match(pmRuns.stdout, /日本語フォルダ-pm run elsewhere, so the new tab holds only 日本語フォルダ-dispatcher, 日本語フォルダ-reviewer/);
+    // reviewer runs already: dispatcher still goes to pm's right
+    const reviewerRuns = roles({ STUB_PS: "claude -n 日本語フォルダ-reviewer x" });
+    assert.match(reviewerRuns.calls, /^cli split-pane --pane-id 100 --right --percent 50 --cwd .*start-role\.mjs dispatcher$/m);
+    assert.doesNotMatch(reviewerRuns.calls, /start-role\.mjs reviewer$/m);
+    // all run already: nothing opens, and there is no new tab to speak of
+    const allRun = roles({ STUB_PS: "claude -n 日本語フォルダ-pm x\nclaude -n 日本語フォルダ-dispatcher x\nclaude -n 日本語フォルダ-reviewer x" });
+    assert.equal(allRun.status, 0, allRun.stderr);
+    assert.doesNotMatch(allRun.calls, /spawn|split-pane|set-tab-title/);
+    assert.doesNotMatch(allRun.stdout, /run elsewhere/);
+    ok("start-roles keeps the layout for the roles it starts when others run already, and opens nothing when all do");
     // dispatcher runs already (claude titles its pane "<mark> <name>"): the other two share a new tab, reviewer on the right
     const some = roles({ STUB_LIST: JSON.stringify([{ pane_id: 1, tab_title: "", title: "✳ 日本語フォルダ-dispatcher" }]) });
     assert.equal(some.status, 0, some.stderr);
@@ -187,6 +207,11 @@ if (sub === "list") {
       assert.equal(r.status, 1, `${fail}: ${r.stdout}${r.stderr}`);
       assert.match(r.stderr, text);
     }
+    // dispatcher's split fails: it is reported with the pane it split, and reviewer goes to pm's right instead
+    const splitFails = roles({ STUB_FAIL: "split" });
+    assert.equal(splitFails.status, 1);
+    assert.match(splitFails.stderr, /日本語フォルダ-dispatcher was not started \(splitting pane 100, which may have closed already\): cannot split/);
+    assert.match(splitFails.calls, /^cli split-pane --pane-id 100 --right --percent 50 --cwd .*start-role\.mjs reviewer$/m);
     const untitled = roles({ STUB_FAIL: "title" });
     assert.equal(untitled.status, 0, untitled.stderr);
     assert.match(untitled.stderr, /the tab of 日本語フォルダ-pm could not be named 日本語フォルダ/);
