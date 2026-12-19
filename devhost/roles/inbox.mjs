@@ -33,6 +33,10 @@
 //   inbox stop <PROJECT|--all> --reason TEXT    from then on: no next, no done, no task writes for it. Rows keep arriving
 //   inbox resume <PROJECT|--all>                only at a terminal: asks for the name to be typed. A session has no terminal
 //   inbox stops                                 what is stopped, since when, and why
+//
+// Owner commands (resume, register) are refused when INBOX_MODE is "user": the ledger's password-free wrapper sets it,
+// so a session reaches them only through the wrapper that asks for the owner's sudo password.
+//   inbox register                              stdin: {name, dir, repos, prefixes} from `repos.mjs export`; adds or replaces it
 // The check is inside the same transaction as the write it guards (next, done, task writes), so none of those commits after
 // the stop. Everything else still writes: add, say, answer, route, release, escalate, and leases that end.
 // It binds only what goes through inbox: a session can still run git and gh on its own. That wall is the executor (later).
@@ -43,10 +47,10 @@
 // clock, break a write, and hold a transaction open between its read and its write so two callers overlap (INBOX_PAUSE_DIR: see pause).
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { projectName, readRepos, readRouting } from "./repos.mjs";
+import { projectName, readRepos, readRouting, UNSAFE } from "./repos.mjs";
 
 const die = (why) => { process.stderr.write(`inbox: ${why}\n`); process.exit(1); };
 const home = process.env.INBOX_HOME ?? join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "roles");
@@ -69,17 +73,27 @@ for (let i = 0; i < rest.length; i++) {
   } else positional.push(rest[i]);
 }
 
+// Before anything is read: an owner command from the password-free wrapper stops here.
+const OWNER_ONLY = new Set(["resume", "register"]);
+if (OWNER_ONLY.has(command) && process.env.INBOX_MODE === "user") {
+  die(`${command} is the owner's: run roles-admin ${command} at a terminal (it asks for the sudo password)`);
+}
+
 const configFile = join(home, "config.json");
 if (!existsSync(configFile)) die(`${configFile} is missing. It lists "projects": [work directories]`);
 let config;
 try { config = JSON.parse(readFileSync(configFile, "utf8")); } catch (e) { die(`${configFile}: ${e.message}`); }
-if (!Array.isArray(config.projects) || !config.projects.length) die(`${configFile} needs "projects": [work directories]`);
+// A new ledger starts empty and fills by register; everything else needs at least one project.
+if (!Array.isArray(config.projects) || (!config.projects.length && command !== "register")) die(`${configFile} needs "projects": [work directories, or what register wrote]`);
 const leaseMs = (config.leaseMinutes ?? 60) * 60_000;
 const seenMs = (config.seenDays ?? 90) * 86_400_000;
 
 // --- projects: where a row may go, and what each one answers to ---------------------------------------
 
-const projects = config.projects.map((dir) => {
+// A project is a work directory (read now) or what the owner registered (a copy, read nowhere else).
+const projects = config.projects.map((entry) => {
+  if (entry && typeof entry === "object") return { ...entry, registered: true };
+  const dir = entry;
   const name = projectName(dir);
   try {
     const list = readRepos(dir);
@@ -218,8 +232,12 @@ const logFile = join(queueDir, "log.jsonl");
 const log = (event, fields) => appendFileSync(logFile, `${JSON.stringify({ ts: new Date(now()).toISOString(), event, ...fields })}\n`);
 
 const known = new Set(["owner", ...projects.map((p) => p.name)]);
+// Where the caller stands. Behind the ledger's wrapper the process runs elsewhere, so the wrapper passes it.
+const callerDir = process.env.INBOX_CWD ?? process.cwd();
+const within = (dir, root) => dir === root || dir.startsWith(root.endsWith("/") ? root : `${root}/`);
 const targetOf = () => {
-  const target = flags.target ?? projectName(process.cwd());
+  const registered = projects.filter((p) => p.registered && within(callerDir, p.dir)).sort((a, b) => b.dir.length - a.dir.length)[0];
+  const target = flags.target ?? registered?.name ?? projectName(callerDir);
   if (!known.has(target)) die(`unknown target ${target}. Known: ${[...known].join(", ")}`);
   return target;
 };
@@ -589,6 +607,27 @@ const commands = {
     if (!gone) die(`${want} was not stopped`);
     log("resume", { project });
     console.log(`resumed ${want}`);
+  },
+
+  register() {
+    let p;
+    try { p = JSON.parse(readFileSync(0, "utf8")); } catch (e) { die(`stdin is not JSON: ${e.message}`); }
+    const okName = (n) => typeof n === "string" && n && !n.startsWith(".") && n.search(UNSAFE) < 0;
+    if (!p || !okName(p.name) || ["owner", "all"].includes(p.name)) die("register needs a name (letters, digits, _ . -; not owner or all)");
+    if (typeof p.dir !== "string" || !p.dir.startsWith("/")) die("register needs dir, an absolute path");
+    if (!Array.isArray(p.repos) || !p.repos.length || p.repos.some((r) => !okName(r?.name) || typeof r.url !== "string" || /\s/.test(r.url))) {
+      die("register needs repos: [{name, url}, ...]");
+    }
+    if (!Array.isArray(p.prefixes) || p.prefixes.some((x) => typeof x !== "string" || !/^https?:\/\/\S+$/.test(x))) die("register needs prefixes: [URL, ...]");
+    const entry = { name: p.name, dir: p.dir, repos: p.repos.map((r) => ({ name: r.name, url: r.url })), prefixes: p.prefixes };
+    const kept = config.projects.filter((x) => (typeof x === "object" ? x.name !== entry.name && x.dir !== entry.dir : x !== entry.dir && projectName(x) !== entry.name));
+    const next = { ...config, projects: [...kept, entry] };
+    // Written aside and renamed, so a reader never sees half a file.
+    const tmp = `${configFile}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+    renameSync(tmp, configFile);
+    log("register", { project: entry.name, repos: entry.repos.length, prefixes: entry.prefixes.length });
+    console.log(`registered ${entry.name}: ${entry.repos.map((r) => r.name).join(", ")}`);
   },
 
   stops() {

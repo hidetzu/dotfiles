@@ -1,6 +1,7 @@
 // The repository list of a work directory. The one place that reads it.
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // Letters and digits of any script, plus _ . -
 export const UNSAFE = /[^\p{L}\p{M}\p{N}_.-]/gu;
@@ -48,6 +49,13 @@ export const projectName = (work, given = "") => {
   return (given || kept || basename(work)).replace(UNSAFE, "-");
 };
 
+// What the ledger keeps of a work directory: written once by the owner (inbox register), so the ledger never reads
+// the work directory itself, and a session that edits AGENTS.md does not change where rows go.
+export const exportProject = (dir, given = "") => {
+  const list = readRepos(dir);
+  return { name: projectName(dir, given), dir, repos: list.repos, prefixes: readRouting(dir, list.file) };
+};
+
 // "## 振り分け" lists URL prefixes that send a message to this work directory (a spreadsheet, a project page).
 const ROUTING = /^##\s+(振り分け|Routing)\s*$/;
 export const readRouting = (dir, file) => {
@@ -63,3 +71,11 @@ export const readRouting = (dir, file) => {
   }
   return found;
 };
+
+// node repos.mjs export <work directory> [--project NAME]: the JSON inbox register reads. Run as the owner.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2] === "export") {
+  const [dir, flag, name] = process.argv.slice(3);
+  if (!dir) { process.stderr.write("usage: repos.mjs export <work directory> [--project NAME]\n"); process.exit(1); }
+  try { console.log(JSON.stringify(exportProject(dir, flag === "--project" ? name : ""))); }
+  catch (e) { process.stderr.write(`repos: ${e.message}\n`); process.exit(1); }
+}
