@@ -75,7 +75,8 @@ as_owner "sudo -n -u roles-ledger /usr/bin/node -e 1" >/dev/null 2>&1 && fail "s
 # the session's account cannot reach the database or the code
 as_owner "test -r /var/lib/roles-ledger/queue/queue.db" && fail "the owner can read the database" || pass "the database cannot be opened directly"
 out=$(as_owner "INBOX_HOME=/var/lib/roles-ledger node /usr/local/lib/roles-ledger/inbox.mjs stops" 2>&1 || true)
-grep -Eqi 'EACCES|permission denied' <<<"$out" && pass "inbox.mjs as the owner cannot use the ledger's data (permission denied)" || fail "direct: $out"
+# config.json is there (root sees it); the owner cannot even see it, so inbox.mjs stops before the database
+[ -f /var/lib/roles-ledger/config.json ] && grep -q 'config.json is missing' <<<"$out" && pass "inbox.mjs as the owner cannot see the ledger's data" || fail "direct: $out"
 as_owner "echo x >> /usr/local/lib/roles-ledger/inbox.mjs" 2>/dev/null && fail "the owner can change the code" || pass "the code cannot be changed"
 
 # The password comes from an askpass program here (a test has no one to type it); the name comes from the terminal.
