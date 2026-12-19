@@ -223,6 +223,14 @@ try {
     assert.ok(made.some((c) => c.endsWith(" add")), made.join("\n"));
     assert.match(viaLedger.stdout, /queued [1-9]\d* \(alpha=/, viaLedger.stdout);
     ok("with the ledger installed, the watcher queues through sudo -n -u roles-ledger and its wrapper");
+
+    // a caller that names its own INBOX_HOME (as these tests do) keeps its own queue, ledger or not
+    const before = readFileSync(calls, "utf8");
+    answer = () => hit([msg({ ts: ts(4), user: "U2", text: "own home https://github.com/acme/alpha-app/issues/43" })]);
+    const ownHome = await watchWith({ ...env, INBOX_LEDGER_WRAPPER: wrapper, PATH: `${bin}:${process.env.PATH}` }, "--once");
+    assert.equal(ownHome.status, 0, ownHome.stderr);
+    assert.equal(readFileSync(calls, "utf8"), before, "sudo was not called");
+    ok("with INBOX_HOME given, the watcher uses inbox.mjs even when the ledger is installed");
   }
 
   assert.equal(spawnSync(process.execPath, [file("slack-watch.mjs"), "--once"], { env: { ...env, SLACK_USER_TOKEN: "" }, encoding: "utf8" }).status, 1);
