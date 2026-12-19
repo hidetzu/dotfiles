@@ -179,6 +179,14 @@ direct=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-use
 if grep -q 'two words "quoted" is not a project' <<<"$via" && [ "$via" = "$direct" ]; then pass "roles-inbox passes its arguments as they are"; else fail "arguments: $via / $direct"; fi
 out=$(as_owner "/usr/local/lib/roles-ledger/roles-inbox resume alpha" 2>&1 || true)
 grep -q "resume is the owner's" <<<"$out" && pass "roles-inbox is only inbox-user: resume is still refused" || fail "roles-inbox resume: $out"
+# a question with no row: through the entry, named after the caller's directory, queued once, and never as the owner's
+out=$(as_owner "INBOX_WHO=alpha-pm /usr/local/lib/roles-ledger/roles-inbox ask --reason 'split it?'" 2>&1 || true)
+again=$(as_owner "/usr/local/lib/roles-ledger/roles-inbox ask --reason 'split it?'" 2>&1 || true)
+trust=$(cd /var/lib/roles-ledger && node -e 'const {DatabaseSync}=require("node:sqlite");console.log(new DatabaseSync("queue/queue.db").prepare("SELECT target, trust, origin, sender FROM items WHERE key LIKE ?").all("ask:%").map(r=>[r.target,r.trust,r.origin,r.sender].join(" ")).join(";"))')
+if grep -q '"from":"alpha"' <<<"$out" && grep -q '"again":true' <<<"$again" && [ "$trust" = "owner session alpha alpha-pm" ]; then
+  pass "a session asks through roles-inbox: once, for its own project, as the session's words"; else fail "ask: $out / $again / $trust"; fi
+out=$(as_owner "/usr/local/lib/roles-ledger/roles-inbox ask --target alpha --reason x" 2>&1 || true)
+grep -q 'drop --target' <<<"$out" && pass "roles-inbox ask takes no --target" || fail "ask --target: $out"
 out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user resume alpha" 2>&1 || true)
 grep -q "resume is the owner's" <<<"$out" && pass "resume is refused through inbox-user" || fail "resume: $out"
 out=$(as_owner "script -qec 'sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user resume alpha' /dev/null <<<alpha" 2>&1 || true)

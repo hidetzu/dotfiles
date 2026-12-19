@@ -238,6 +238,27 @@ try {
   assert.notEqual(run(["route", String(owned), "--to", "beta"]).status, 0, "a row that already left the owner queue is not routed again");
   ok("escalate needs a reason and a project row; route needs a known project and an owner row; trust and hint survive the moves");
 
+  // ask: a question with no row behind it goes to the owner queue as the session's words, and answer finds its way back
+  assert.notEqual(run(["ask", "--target", "alpha"]).status, 0, "ask needs a reason");
+  assert.match(run(["ask", "--reason", "x", "--target", "owner"]).stderr, /ask is for a project's session/);
+  const question = parsed(run(["ask", "--target", "alpha", "--reason", "#1535 を分けるか", "--title", "分け方"], { env: { INBOX_WHO: "alpha-pm" } }));
+  assert.equal(question.from, "alpha");
+  const twice = parsed(run(["ask", "--target", "alpha", "--reason", "#1535 を分けるか"]));
+  assert.deepEqual([twice.id, twice.again], [question.id, true], "the same question still waiting is not queued again");
+  assert.notEqual(parsed(run(["ask", "--target", "beta", "--reason", "#1535 を分けるか"])).id, question.id, "another project's question is its own");
+  assert.match(run(["ask", "--target", "alpha", "--reason", "x"], { env: { INBOX_MODE: "user" } }).stderr, /drop --target/,
+    "behind the ledger's wrapper the project comes from the work directory only");
+  const questionOut = takeUntil("owner", question.id, T0 + 1300 * MIN);
+  assert.ok(questionOut, "the question row is in the owner queue");
+  assert.match(questionOut, /origin: alpha\n/);
+  assert.match(questionOut, /source: session\n/);
+  assert.match(questionOut, /trust: session\n/, "a session's question is never the owner's word");
+  assert.match(questionOut, /from: alpha-pm\n/);
+  const reply = parsed(run(["answer", String(question.id), "--claim", claimOf(questionOut)], { input: "分けない" }));
+  assert.equal(reply.target, "alpha", "the answer goes back to the project that question");
+  assert.ok(takeUntil("alpha", reply.queued, T0 + 1400 * MIN), "the answer is in alpha's queue");
+  ok("ask puts a session's question in the owner queue with trust session, and answer returns to the project that asked");
+
 
   // intake: the owner's own words, named to a project by the session; and the owner's answer going back
   const said = JSON.parse(run(["say", "--to", "alpha", "--title", "from the phone"], { input: "please look at the alpha batch job\n" }).stdout);

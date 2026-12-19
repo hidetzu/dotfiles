@@ -186,6 +186,7 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 | `inbox done <id> --claim TOKEN` | PM | `working` の行をキューから消す。重複を防ぐキーは `seen` に残る |
 | `inbox release <id> --claim TOKEN` | PM | `working` を `new` に戻す |
 | `inbox escalate <id> --reason 文 --claim TOKEN` | PM | 取った行をオーナーのキューに移す |
+| `inbox ask --reason 文 [--title 題]` | PM | 取った行がない決めをオーナーのキューに積む（`source: session`、`trust: session`。答えは呼んだ案件に戻る） |
 | `inbox hint <id>` | オーナー | 行のリンクが、どのプロジェクトに当たるかを出す |
 | `inbox route <id> --to PROJECT` | オーナー | オーナーのキューの行を、プロジェクトに渡す |
 | `inbox list [--target T]` | 誰でも | state と理由ごとの件数。本文は出さない |
