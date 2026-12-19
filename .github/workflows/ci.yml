@@ -85,6 +85,16 @@ jobs:
           nvim --headless "+Lazy! sync" +qa
           nvim --headless -c "luafile tests/nvim-smoke.lua"
 
+  # 台帳の入口用ユーザー（roles-ledger）を、使い捨ての Arch コンテナで本当に作り、普通のアカウントから
+  # 届くもの・届かないものを確かめる（sudo、sudoers、パーミッション）。実機では流さない
+  roles-ledger:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@v5
+      - run: bash devhost/roles/ledger/setup-test.sh
+
   # 役ごとのセッション起動とキューの自己テスト（node と git だけで動く。本物の claude / codex / Slack / GitHub には繋がない）
   # inbox は node:sqlite を使うので、版を決めて入れる
   roles-selftest:

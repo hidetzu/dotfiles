@@ -691,6 +691,46 @@ try {
     }
   }
 
+  // a ledger that reads no work directory: projects are what the owner registered
+  {
+    const reposJs = fileURLToPath(new URL("repos.mjs", import.meta.url));
+    const ledger = join(top, "ledger");
+    mkdirSync(ledger);
+    writeFileSync(join(ledger, "config.json"), JSON.stringify({ projects: [] }));
+    const L = (args, extra = {}) => spawnSync(process.execPath, [inboxJs, ...args], { cwd: top, input: extra.input, encoding: "utf8",
+      env: { ...process.env, INBOX_HOME: ledger, INBOX_NOW: String(T0), ...extra.env } });
+    const exported = spawnSync(process.execPath, [reposJs, "export", alpha], { encoding: "utf8" });
+    assert.equal(exported.status, 0, exported.stderr);
+    assert.deepEqual(JSON.parse(exported.stdout).repos.map((x) => x.name), ["app", "alpha-batch"]);
+    ok("repos.mjs export prints a work directory's name, repositories and routing as JSON");
+
+    const gamma = { name: "gamma", dir: "/nowhere/gamma", repos: [{ name: "gamma-app", url: "https://github.com/acme/gamma-app.git" }], prefixes: [] };
+    assert.match(L(["register"], { input: JSON.stringify(gamma), env: { INBOX_MODE: "user" } }).stderr, /register is the owner's/);
+    assert.match(L(["resume", "gamma"], { env: { INBOX_MODE: "user" } }).stderr, /resume is the owner's/);
+    assert.match(L(["register"], { input: JSON.stringify({ ...gamma, name: "../x" }) }).stderr, /register needs a name/);
+    assert.match(L(["register"], { input: JSON.stringify({ ...gamma, dir: "relative" }) }).stderr, /absolute path/);
+    assert.match(L(["register"], { input: exported.stdout }).stdout, /^registered alpha: app, alpha-batch$/m);
+    assert.match(L(["register"], { input: JSON.stringify(gamma) }).stdout, /^registered gamma: gamma-app$/m);
+    ok("register is refused in user mode, checks what it is given, and adds a project");
+
+    // routing and the caller's project come from the registered copy; the work directory is never read
+    let added = JSON.parse(L(["add"], { input: JSON.stringify({ items: [item("g1", { body: "https://github.com/acme/gamma-app/issues/3" })] }) }).stdout);
+    assert.deepEqual([added.added[0].target, added.added[0].reason], ["gamma", "link:github:acme/gamma-app"]);
+    const fromInside = L(["next"], { env: { INBOX_CWD: "/nowhere/gamma/src" } });
+    assert.equal(idOf(fromInside.stdout), added.added[0].id, fromInside.stderr);
+    assert.match(L(["next"], { env: { INBOX_CWD: "/nowhere/gammas" } }).stderr, /unknown target gammas/, "a sibling directory is not inside");
+    ok("a registered project routes and is found from below its directory without reading it");
+
+    // registering again replaces, by name or by directory
+    L(["register"], { input: JSON.stringify({ ...gamma, repos: [{ name: "gamma-api", url: "https://github.com/acme/gamma-api" }] }) });
+    const cfg = JSON.parse(readFileSync(join(ledger, "config.json"), "utf8"));
+    assert.deepEqual(cfg.projects.map((x) => x.name), ["alpha", "gamma"]);
+    assert.deepEqual(cfg.projects[1].repos.map((x) => x.name), ["gamma-api"]);
+    added = JSON.parse(L(["add"], { input: JSON.stringify({ items: [item("g2", { body: "https://github.com/acme/gamma-app/issues/4" })] }) }).stdout);
+    assert.equal(added.added[0].target, "owner", "the old repository no longer routes");
+    ok("registering again replaces the project, and its old repositories stop routing");
+  }
+
   // the log has one line per change and never a body
   const lines = readFileSync(join(home, "queue", "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   for (const event of ["add", "next", "done", "route", "escalate", "release", "lease-expired", "answer", "task-new", "task-attach", "task-set", "task-check", "task-criterion", "stop"]) {

@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2015  # pass and fail always succeed, so A && pass || fail is if-then-else here
+# Runs setup-arch.sh for real in a throwaway Arch container (as root there), then checks from an ordinary account
+# what a session would meet. Needs a container: CI's roles-ledger job, or
+#   docker run --rm -v "$PWD":/src:ro archlinux:latest bash /src/devhost/roles/ledger/setup-test.sh
+# Never run it on a real machine: it creates users and writes /etc/sudoers.d.
+set -euo pipefail
+[ -f /.dockerenv ] || [ -n "${CI:-}" ] || { echo "setup-test: only in a throwaway container" >&2; exit 1; }
+src=$(cd "$(dirname "$0")/../../.." && pwd)
+fails=0
+pass() { echo "PASS: $*"; }
+fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
+as_owner() { sudo -u owner -H bash -c "cd /home/owner/work/alpha && $1"; }
+
+pacman -Syu --noconfirm --needed nodejs sudo >/dev/null
+useradd -m owner
+# The owner's sudo, as on a desktop: any command, with a password.
+echo 'owner:secret' | chpasswd
+echo 'owner ALL=(ALL:ALL) ALL' > /etc/sudoers.d/00-owner
+mkdir -p /home/owner/work/alpha
+printf '## リポジトリ\n- https://github.com/acme/alpha-app.git\n' > /home/owner/work/alpha/AGENTS.md
+chown -R owner:owner /home/owner/work
+chmod 700 /home/owner
+
+dry=$(SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh")
+if [ ! -e /var/lib/roles-ledger ] && ! id roles-ledger >/dev/null 2>&1 && grep -q '^Dry run' <<<"$dry"; then pass "without --apply nothing changes"; else fail "the dry run changed something"; fi
+
+SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply >/dev/null
+SUDO_USER=owner bash "$src/devhost/roles/ledger/setup-arch.sh" --apply >/dev/null && pass "--apply runs twice" || fail "--apply did not run twice"
+
+[ "$(stat -c '%U %a' /var/lib/roles-ledger)" = "roles-ledger 700" ] && pass "the data directory is the ledger's alone" || fail "data directory: $(stat -c '%U %a' /var/lib/roles-ledger)"
+[ "$(stat -c '%U %a' /usr/local/lib/roles-ledger/inbox.mjs)" = "root 644" ] && pass "the code is root's" || fail "code: $(stat -c '%U %a' /usr/local/lib/roles-ledger/inbox.mjs)"
+
+# registering as the owner needs the password; with it, the ledger learns alpha without reading the home directory
+json=$(as_owner "node $src/devhost/roles/repos.mjs export /home/owner/work/alpha")
+if as_owner "printf '%s' '$json' | sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-admin register" >/dev/null 2>&1; then
+  fail "inbox-admin ran without a password"; else pass "inbox-admin needs a password"; fi
+as_owner "printf '%s\n%s' secret '$json' | sudo -S -p '' -u roles-ledger /usr/local/lib/roles-ledger/inbox-admin register" >/dev/null \
+  && pass "with the password, register works" || fail "register with the password failed"
+
+# what a session meets: the password-free wrapper only
+out=$(as_owner "printf '%s' '{\"items\":[{\"source\":\"slack\",\"key\":\"k1\",\"trust\":\"listed\",\"body\":\"https://github.com/acme/alpha-app/issues/1\"}]}' | sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user add" || true)
+grep -q '"target":"alpha"' <<<"$out" && pass "a session adds through inbox-user, and the registered project routes" || fail "add: $out"
+out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user next" 2>&1 || true)
+grep -q '^id: ' <<<"$out" && pass "the caller's directory names its project" || fail "next: $out"
+out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user stop alpha --reason t" 2>&1 || true)
+grep -q '^stopped alpha' <<<"$out" && pass "a session may stop its project" || fail "stop: $out"
+out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user resume alpha" 2>&1 || true)
+grep -q "resume is the owner's" <<<"$out" && pass "resume is refused through inbox-user" || fail "resume: $out"
+out=$(as_owner "script -qec 'sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user resume alpha' /dev/null <<<alpha" 2>&1 || true)
+grep -q "resume is the owner's" <<<"$out" && pass "a made-up terminal does not help" || fail "resume with script: $out"
+out=$(as_owner "INBOX_NOW=0 INBOX_PAUSE=next INBOX_HOME=/tmp sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user stops" 2>&1 || true)
+grep -q '^alpha' <<<"$out" && pass "the caller's INBOX_HOME and test seams do not pass" || fail "env: $out"
+as_owner "sudo -n -u roles-ledger /usr/bin/node -e 1" >/dev/null 2>&1 && fail "sudo runs more than inbox-user" || pass "sudo runs nothing else as the ledger"
+
+# the session's account cannot reach the database or the code
+as_owner "test -r /var/lib/roles-ledger/queue/queue.db" && fail "the owner can read the database" || pass "the database cannot be opened directly"
+as_owner "INBOX_HOME=/var/lib/roles-ledger node /usr/local/lib/roles-ledger/inbox.mjs stops" >/dev/null 2>&1 && fail "inbox.mjs ran on the ledger's data as the owner" || pass "inbox.mjs as the owner cannot use the ledger's data"
+as_owner "echo x >> /usr/local/lib/roles-ledger/inbox.mjs" 2>/dev/null && fail "the owner can change the code" || pass "the code cannot be changed"
+
+# resume needs the password and a terminal
+# The password comes from an askpass program here (a test has no one to type it); the name comes from the terminal.
+printf '#!/bin/sh\necho secret\n' > /tmp/askpass && chmod 755 /tmp/askpass
+out=$(as_owner "SUDO_ASKPASS=/tmp/askpass script -qec 'sudo -A -u roles-ledger /usr/local/lib/roles-ledger/inbox-admin resume alpha' /dev/null <<<alpha" 2>&1 || true)
+grep -q 'resumed alpha' <<<"$out" || echo "resume said: $out"
+out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user stops" 2>&1 || true)
+[ -z "$out" ] && pass "with the password at a terminal, resume works" || fail "still stopped: $out"
+
+echo "failures: $fails"
+[ "$fails" -eq 0 ]

@@ -200,6 +200,13 @@ echo '{"items":[{"source":"github","key":"acme/app:1:2026-01-01","trust":"other"
   | node ~/.claude/roles/inbox.mjs add --dry-run
 ```
 
+## 台帳の入口用ユーザー（入れるかはオーナーが決める）
+
+`queue.db` を `roles-ledger` だけが書けるようにし、セッションは `roles-inbox`（パスワードなし）、オーナーは `roles-admin`（`resume`、`register`。sudo のパスワードを毎回）で呼ぶ。入れ方、壁になるもの、ならないものは [`docs/roles-ledger.md`](../../docs/roles-ledger.md)。
+
+- `inbox register`：stdin の `{name, dir, repos, prefixes}`（`node repos.mjs export <作業フォルダ>` が出す）を、`config.json` に写す。同じ名前か同じフォルダの案件は置き換える。写した案件は、作業フォルダを読まずに振り分け、呼んだ側のフォルダ（`INBOX_CWD`）がその下なら、その案件になる。
+- `INBOX_MODE=user` のとき、`resume` と `register` は断る（`inbox-user` が付ける）。
+
 ## Slack の watcher
 
 ```sh
