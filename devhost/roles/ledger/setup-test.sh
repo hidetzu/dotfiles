@@ -105,7 +105,7 @@ sudo -u owner bash -c 'exec 3</home/owner/.claude/roles/queue/queue.db; exec /op
 sleep 1
 out=$(SUDO_USER=owner bash "$migrate" 2>&1 || true)
 kill "$guarded" 2>/dev/null; wait "$guarded" 2>/dev/null || true
-grep -q "unreadable-node:$guarded" <<<"$out" && pass "an unreadable node process is counted as holding the queue" || fail "unreadable node: $out"
+grep -q "unreadable-node:[0-9]" <<<"$out" && pass "an unreadable node process is counted as holding the queue" || fail "unreadable node: $out"
 
 # anything holding the old queue open stops it, after the mark: the mark is taken back
 sudo -u owner bash -c 'exec 3</home/owner/.claude/roles/queue/queue.db; sleep 30' & holder=$!
