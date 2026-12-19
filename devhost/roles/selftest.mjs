@@ -45,17 +45,23 @@ try {
   assert.match(intakeDry.stdout, /request queue tool is .*inbox\.mjs/);
   // once the ledger is installed, sessions are told its wrapper instead of inbox.mjs
   {
-    const fake = join(top, "inbox-user");
+    const lib = join(top, "ledger-lib");
+    mkdirSync(lib);
+    const fake = join(lib, "inbox-user");
     writeFileSync(fake, "");
     const { INBOX_HOME: _h, ...rest } = env;
     const ledgerEnv = { ...rest, CLAUDE_CONFIG_DIR: join(top, "config"), INBOX_LEDGER_WRAPPER: fake };
+    const dryAs = (role) => spawnSync(process.execPath, [script("start-role.mjs"), role, "--dry-run"], { cwd: work, encoding: "utf8", env: ledgerEnv });
+    // installed before the entry existed: the session would be told a command that is not there
+    assert.match(dryAs("pm").stderr, /roles-inbox is missing: the ledger was installed before it had one/);
+    writeFileSync(join(lib, "roles-inbox"), "");
     for (const role of ["pm", "intake"]) {
-      const out = spawnSync(process.execPath, [script("start-role.mjs"), role, "--dry-run"], { cwd: work, encoding: "utf8", env: ledgerEnv });
+      const out = dryAs(role);
       assert.equal(out.status, 0, out.stderr);
-      assert.ok(out.stdout.includes("request queue tool is the command `sudo -n -u roles-ledger " + fake + "`"), out.stdout);
-      assert.doesNotMatch(out.stdout, /inbox\.mjs/);
+      assert.ok(out.stdout.includes("request queue tool is the command `" + join(lib, "roles-inbox") + "` (the ledger; give it the inbox arguments, and never type sudo yourself)"), out.stdout);
+      assert.doesNotMatch(out.stdout, /inbox\.mjs|sudo -n/);
     }
-    ok("with the ledger installed, pm and intake are told its wrapper, not inbox.mjs");
+    ok("with the ledger installed, pm and intake are told its root entry (no sudo to type), and a missing entry stops the start");
   }
   assert.match(run("start-role.mjs", "intake", "--model", "opus", "--remote", "--dry-run").stdout, /"--model" "opus" "--remote-control" "intake"/);
   // start-roles opens one WezTerm tab per role through `wezterm cli`; a stand-in wezterm records what it was asked
@@ -83,6 +89,9 @@ if (sub === "list") {
 `);
     chmodSync(join(bin, "wezterm"), 0o755);
     const config = join(top, "config");
+    // an old queue that has not moved, so start-role in the tab stays off a ledger this machine may have installed
+    mkdirSync(join(config, "roles"), { recursive: true });
+    writeFileSync(join(config, "roles", "config.json"), '{"projects": []}\n');
     const roles = (extra, ...args) => {
       rmSync(calls, { force: true });
       rmSync(spawnedFile, { force: true });
@@ -250,7 +259,7 @@ if (sub === "list") {
   }
   for (const [role, extra] of Object.entries(own)) {
     const permissions = denyOf(role);
-    assert.deepEqual(permissions.allow, [], `${role}: the template approves nothing in advance yet`);
+    assert.deepEqual(permissions.allow, ["Bash(/usr/local/lib/roles-ledger/roles-inbox:*)"], `${role}: the template approves only the ledger's entry`);
     assert.deepEqual(permissions.deny.filter((r) => !extra.includes(r)), shared, `${role}: the shared denies differ from pm's`);
     for (const rule of extra) assert.ok(permissions.deny.includes(rule), `${role} lacks ${rule}`);
     assert.equal(new Set(permissions.deny).size, permissions.deny.length, `${role} repeats a rule`);

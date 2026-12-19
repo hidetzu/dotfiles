@@ -165,6 +165,12 @@ who=$(cd /var/lib/roles-ledger && node -e 'const {DatabaseSync}=require("node:sq
 [ "$who" = pm-alpha ] && pass "INBOX_WHO passes through" || fail "claimed_by: $who"
 out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user stop alpha --reason t" 2>&1 || true)
 grep -q '^stopped alpha' <<<"$out" && pass "a session may stop its project" || fail "stop: $out"
+# the role sessions' entry: root's, and it reaches the same inbox-user (no sudo for the session to type)
+[ "$(stat -c '%U:%G %a' /usr/local/lib/roles-ledger/roles-inbox)" = "root:root 755" ] && pass "the sessions' entry is root's" || fail "roles-inbox: $(stat -c '%U:%G %a' /usr/local/lib/roles-ledger/roles-inbox)"
+out=$(as_owner "/usr/local/lib/roles-ledger/roles-inbox stops" 2>&1 || true)
+grep -q '^alpha' <<<"$out" && pass "a session reads the ledger through roles-inbox" || fail "roles-inbox stops: $out"
+out=$(as_owner "/usr/local/lib/roles-ledger/roles-inbox resume alpha" 2>&1 || true)
+grep -q "resume is the owner's" <<<"$out" && pass "roles-inbox is only inbox-user: resume is still refused" || fail "roles-inbox resume: $out"
 out=$(as_owner "sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user resume alpha" 2>&1 || true)
 grep -q "resume is the owner's" <<<"$out" && pass "resume is refused through inbox-user" || fail "resume: $out"
 out=$(as_owner "script -qec 'sudo -n -u roles-ledger /usr/local/lib/roles-ledger/inbox-user resume alpha' /dev/null <<<alpha" 2>&1 || true)

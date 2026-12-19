@@ -30,7 +30,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inboxCommand } from "./ledger.mjs";
+import { inboxCommand, ledgerInstalled, sessionEntry } from "./ledger.mjs";
 import { projectName, readRepos, UNSAFE } from "./repos.mjs";
 
 const die = (why) => { process.stderr.write(`start-role: ${why}\n`); process.exit(1); };
@@ -84,8 +84,12 @@ const settingsFor = (file) => {
 
 // What a session is told to run for `inbox`: the ledger's wrapper once installed, else inbox.mjs with node.
 const queueTool = () => {
-  const [cmd, ...args] = inboxCommand(here);
-  return cmd === process.execPath ? `${slash(args[0])}; run it with node` : `the command \`${[cmd, ...args].join(" ")}\` (the ledger; give it the inbox arguments)`;
+  if (ledgerInstalled()) {
+    const entry = sessionEntry();
+    if (!existsSync(entry)) die(`${entry} is missing: the ledger was installed before it had one. Run setup-arch.sh --apply again`);
+    return `the command \`${entry}\` (the ledger; give it the inbox arguments, and never type sudo yourself)`;
+  }
+  return `${slash(inboxCommand(here)[1])}; run it with node`;
 };
 
 if (role === "intake") {

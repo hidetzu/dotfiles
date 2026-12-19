@@ -3,7 +3,7 @@
 // never disagree.
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export const LEDGER_USER = "roles-ledger";
 // INBOX_LEDGER_WRAPPER and INBOX_LEDGER_MOVED only move where to look (the self-tests point them at stand-ins).
@@ -25,7 +25,13 @@ export const moved = (dir) => existsSync(movedFile())
 export const ledgerInstalled = () => !process.env.INBOX_HOME && existsSync(wrapper())
   && (moved(ownerHome()) || !existsSync(join(ownerHome(), "config.json")));
 
-// [command, ...arguments] that run `inbox <args>`.
+// What a role session is told to run. Claude Code's settings deny Bash(sudo:*), and a deny outranks any allow, so a
+// session cannot type the sudo form below. This is one root-owned command next to the wrapper (setup-arch.sh installs
+// it) that runs exactly that sudo form and nothing else; role settings allow it by its absolute path. Root owns it, so
+// no session can change what the allowed path runs (owner's decision, 2026-12-19).
+export const sessionEntry = () => join(dirname(wrapper()), "roles-inbox");
+
+// [command, ...arguments] that run `inbox <args>` (slack-watch: not a session, so no Claude Code settings apply).
 export const inboxCommand = (here) => (ledgerInstalled()
   ? ["sudo", "-n", "-u", LEDGER_USER, wrapper()]
   : [process.execPath, join(here, "inbox.mjs")]);
