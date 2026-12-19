@@ -13,6 +13,7 @@ devhost/bin/wezterm-mux-install      .local/bin/wezterm-mux-install
 devhost/config/wezterm/mux.lua       .config/wezterm-mux/wezterm.lua
 # 役ごとのセッション起動（pm / dispatcher / reviewer）。~/.claude/roles/ から start-role.mjs を呼ぶ
 devhost/roles/start-role.mjs         .claude/roles/start-role.mjs
+devhost/roles/start-roles.mjs        .claude/roles/start-roles.mjs
 devhost/roles/checkout.mjs           .claude/roles/checkout.mjs
 devhost/roles/repos.mjs              .claude/roles/repos.mjs
 devhost/roles/ledger.mjs             .claude/roles/ledger.mjs

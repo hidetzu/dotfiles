@@ -58,6 +58,56 @@ try {
     ok("with the ledger installed, pm and intake are told its wrapper, not inbox.mjs");
   }
   assert.match(run("start-role.mjs", "intake", "--model", "opus", "--remote", "--dry-run").stdout, /"--model" "opus" "--remote-control" "intake"/);
+  // start-roles opens one WezTerm tab per role through `wezterm cli`; a stand-in wezterm records what it was asked
+  if (process.platform !== "win32") {
+    const bin = join(top, "wezterm-bin"), calls = join(top, "wezterm-calls");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "wezterm"), `#!/bin/sh
+printf '%s\\n' "$*" >> "${calls}"
+case "$2" in
+  list) printf '%s' "$STUB_LIST" ;;
+  spawn) wc -l < "${calls}" | tr -d ' ' ;;
+esac
+`);
+    chmodSync(join(bin, "wezterm"), 0o755);
+    const roles = (extra, ...args) => {
+      rmSync(calls, { force: true });
+      const r = spawnSync(process.execPath, [script("start-roles.mjs"), ...args], { cwd: work, encoding: "utf8",
+        env: { ...env, PATH: `${bin}:${process.env.PATH}`, WEZTERM_UNIX_SOCKET: "x", STUB_LIST: "[]", ...extra } });
+      return { ...r, calls: existsSync(calls) ? readFileSync(calls, "utf8") : "" };
+    };
+    const all = roles({});
+    assert.equal(all.status, 0, all.stderr);
+    for (const role of ["pm", "dispatcher", "reviewer"]) {
+      assert.match(all.calls, new RegExp(`^cli spawn --cwd ${work} -- /usr/bin/env PATH=\\S+ \\S+ \\S+start-role\\.mjs ${role}$`, "m"));
+      assert.match(all.calls, new RegExp(`^cli set-tab-title --pane-id \\d+ 日本語フォルダ-${role}$`, "m"));
+    }
+    assert.doesNotMatch(all.calls, /intake/);
+    ok("start-roles opens a tab for pm, dispatcher and reviewer, each named after its session");
+    const some = roles({ STUB_LIST: JSON.stringify([{ tab_title: "日本語フォルダ-dispatcher" }]) });
+    assert.equal(some.status, 0, some.stderr);
+    assert.equal((some.calls.match(/^cli spawn /gm) ?? []).length, 2, some.calls);
+    assert.doesNotMatch(some.calls, /start-role\.mjs dispatcher/);
+    assert.match(some.stdout, /日本語フォルダ-dispatcher: a tab of that name is open already/);
+    ok("start-roles does not start a role whose tab is open already");
+    const withIntake = roles({}, "--intake", "--remote");
+    assert.match(withIntake.calls, /start-role\.mjs intake --remote$/m);
+    assert.match(withIntake.calls, /start-role\.mjs pm --remote$/m);
+    assert.match(withIntake.calls, /set-tab-title --pane-id \d+ intake$/m);
+    const dryRoles = roles({}, "--dry-run");
+    assert.equal(dryRoles.status, 0, dryRoles.stderr);
+    assert.doesNotMatch(dryRoles.calls, /spawn|set-tab-title/);
+    ok("start-roles --intake adds intake, and --dry-run opens nothing");
+    const notWez = roles({ WEZTERM_UNIX_SOCKET: "", WEZTERM_PANE: "" });
+    assert.notEqual(notWez.status, 0);
+    assert.match(notWez.stderr, /not WezTerm[\s\S]*start-role\.mjs pm/);
+    assert.equal(notWez.calls, "");
+    const badProject = roles({}, "--project", "bad/name");
+    assert.notEqual(badProject.status, 0);
+    assert.match(badProject.stderr, /start-role refused pm, so no tab was opened/);
+    assert.equal(badProject.calls, "");
+    ok("start-roles opens nothing outside WezTerm, or when start-role refuses a role");
+  }
   assert.match(run("start-role.mjs", "intake", "codex", "--dry-run").stderr, /need claude/);
   assert.match(run("start-role.mjs", "intake", "--project", "x", "--dry-run").stderr, /no project/);
   assert.match(run("start-role.mjs", "pm", "--model", "opus", "--dry-run").stderr, /intake role/);

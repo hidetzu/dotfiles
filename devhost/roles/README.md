@@ -88,6 +88,22 @@ node ~/.claude/roles/start-role.mjs intake --model opus
 - `--project NAME`：セッション名の頭を決める。フォルダ名が同じ案件があるときに使う。一度指定すれば `.roles/project` に残る。
 - コードは役とワーカーごとに `.roles/<名前>/<リポジトリ>` に clone する。自動では消さない。
 
+### まとめて起動する（WezTerm）
+
+WezTerm の中なら、作業ディレクトリで次を流すと、役ごとにタブを開いて `start-role.mjs` を流す。タブには、セッションの名前（`<project>-<役>`、`intake`）を付ける。
+
+```sh
+node ~/.claude/roles/start-roles.mjs                     # pm、dispatcher、reviewer
+node ~/.claude/roles/start-roles.mjs --intake --remote   # intake も開き、どれも Remote Control つき
+```
+
+- 先に、どの役も `start-role.mjs --dry-run` で確かめる。1 つでも断られたら、タブを 1 つも開かない。
+- 同じ名前のタブがもう開いていれば、その役は起動しない（同じ役のセッションが 2 つあると、両方がキューを取る）。
+- タブは WezTerm の mux から開くので、この端末の環境変数を引き継がない。`PATH` と `CLAUDE_CONFIG_DIR` だけを渡す。`SLACK_USER_TOKEN` が要る `slack-watch` は開かない（今までどおり起動する）。
+- WezTerm の外では、何も開かず、役ごとに流すコマンドを出す。
+- セッションが終わると、タブも閉じる。
+- `--project`、`--remote`、`--dry-run` は `start-role.mjs` と同じ。Codex の役はまとめて起動できない（`start-role.mjs reviewer codex` を流す）。
+
 ## 役ごとの設定（許可と禁止）
 
 役のセッションに前もって許可すること、禁じることは、Claude Code の設定ファイルで持つ。オーナーが書き、`start-role.mjs` が `--settings` で渡す。セッションの文章（roles.md や AGENTS.md）では持たない。
