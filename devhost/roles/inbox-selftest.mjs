@@ -629,10 +629,11 @@ try {
 
     const b = parsed(add([item("s3", { body: "https://github.com/acme/beta-app/issues/1" })])).added[0];
     assert.ok(takeUntil("beta", b.id, at), "another project is not stopped");
-    parsed(run(["say", "--title", "o"], { input: "for the owner", env: e }));
-    assert.ok(run(["next", "--target", "owner"], { env: e }).stdout, "the owner queue is never stopped");
     assert.equal(run(["stop", "--all", "--reason", "everything"], { env: e }).status, 0);
     assert.match(run(["next", "--target", "beta"], { env: e }).stderr, /every project is stopped by the owner/);
+    parsed(run(["say", "--title", "o"], { input: "for the owner", env: e }));
+    assert.ok(run(["next", "--target", "owner"], { env: e }).stdout, "the owner queue is not stopped, even by --all");
+    assert.match(run(["watch", "--target", "owner", "--once"], { env: e }).stdout, /^(?!stopped)/, "nor is its watch");
     assert.match(run(["stops"], { env: e }).stdout, /^all\t.*\teverything\nalpha\t.*\towner looks at it$/m);
     ok("one project stops alone; --all stops every project; the owner queue stays open");
 
