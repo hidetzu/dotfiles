@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ago, clean, holderOf, judge, overview } from "./team-state.mjs";
+import { ago, clean, holderOf, judge, overview, sessionOf } from "./team-state.mjs";
 import { cut, draw, drawAll, paint, width } from "./team-board.mjs";
 import { readWorkers } from "./team-source.mjs";
 
@@ -73,12 +73,24 @@ const kinds = (v) => v.found.map((f) => f.kind);
   const all = overview([other("clear", {}, names("clear", ["idle", "idle", "idle"])),
     other("stopped", { stop: { reason: "x", at: at(900) } }, names("stopped", ["idle", "idle", "idle"])),
     other("asks", { owner: [{ id: 1, state: "new", title: "q", reason: "escalated: x", created_at: at(90) }] }, names("asks", ["busy", "busy", "busy"])),
-    other("prompt", {}, names("prompt", ["waiting", "busy", "busy"]))], [{ id: 9, title: "z", created_at: at(30) }], NOW);
+    other("prompt", {}, names("prompt", ["waiting", "busy", "busy"]))], { unrouted: [{ id: 9, title: "z", created_at: at(30) }], now: NOW });
   assert.deepEqual(all.teams.map((v) => v.project), ["prompt", "asks", "stopped", "clear"]);
   assert.deepEqual(all.asks.map((a) => [a.project, a.ms / MIN]), [["prompt", 3], ["asks", 90], ["行き先なし", 30]]);
   for (const rows of [8, 12, 24, 50]) assert.equal(drawAll(all, { cols: 80, rows, clock: "", picked: "clear" }).length, rows);
   assert.ok(drawAll(all, { cols: 80, rows: 16, clock: "", picked: "clear" }).some((l) => paint(l, 80, false).startsWith(" ▶ clear")), "the picked team stays on screen");
   ok("over all teams, those that wait for the owner come first, and the screen is never longer than the terminal");
+}
+{
+  const board = (sessions, since) => overview([see({})], { now: NOW, intake: sessionOf("intake", sessions, since) });
+  const shown = (all) => drawAll(all, { cols: 100, clock: "", picked: "p" }).map((l) => paint(l, 100, false)).join("\n");
+  const waiting = board([{ name: "intake", pid: 1, status: "waiting", waitingFor: "permission prompt" }], () => at(4));
+  assert.deepEqual(waiting.asks.map((a) => [a.project, a.title, a.where, a.ms / MIN]), [["intake", "許可の確認", "intake の端末で答える", 4]]);
+  assert.match(shown(waiting), /intake +■ 返答待ち/);
+  for (const [sessions, mark] of [[[{ name: "intake", pid: 1, status: "idle" }], "○ 手すき"], [[], "× いない"], [null, "\\? 不明"]]) {
+    assert.equal(board(sessions).asks.length, 0);
+    assert.match(shown(board(sessions)), new RegExp(`intake +${mark}`));
+  }
+  ok("intake belongs to no team, but its own wait is told");
 }
 {
   const evil = "a\x1b]0;x\x07\x1b[2Jb\u202ec\u200b\r\nd\x9b1m";
@@ -88,7 +100,7 @@ const kinds = (v) => v.found.map((f) => f.kind);
     tasks: [task(1, evil, 60, { title: evil, next: evil, assignee: evil, criteria: [{ n: 1, result: "met", text: evil }] })] },
   [{ name: "p-pm", pid: 1, status: "waiting", waitingFor: evil }], { workers: [{ name: evil, finished: false, moved_at: at(60) }] });
   const size = { cols: 120, clock: "", error: evil };
-  for (const lines of [draw(v, size), draw(v, { ...size, selected: 1, open: true }), drawAll(overview([v], [{ id: 1, title: evil, created_at: at(1) }], NOW), size)]) {
+  for (const lines of [draw(v, size), draw(v, { ...size, selected: 1, open: true }), drawAll(overview([v], { unrouted: [{ id: 1, title: evil, created_at: at(1) }], now: NOW, intake: sessionOf("intake", [{ name: "intake", pid: 1, status: "waiting", waitingFor: evil }]) }), size)]) {
     const text = lines.map((l) => paint(l, 120, false)).join("");
     assert.ok(!/[\p{Cc}\u202e\u200b]/u.test(text), JSON.stringify(text));
   }
@@ -115,6 +127,7 @@ try {
   for (const d of [work, home, bin]) mkdirSync(d);
   writeFileSync(join(home, "config.json"), JSON.stringify({ projects: [{ name: "p", dir: work, repos: [{ name: "app", url: "https://github.com/acme/app" }], prefixes: [] }] }));
   const sessions = ["pm", "dispatcher", "reviewer"].map((r) => ({ name: `p-${r}`, pid: 1, cwd: work, kind: "interactive", sessionId: `s-${r}`, status: "idle" }));
+  sessions.push({ name: "intake", pid: 1, cwd: "/", kind: "interactive", sessionId: "s-intake", status: "waiting", waitingFor: "permission prompt" });
   const subs = join(config, "projects", work.replace(/[^a-zA-Z0-9]/g, "-"), "s-dispatcher", "subagents");
   mkdirSync(subs, { recursive: true });
   const worker = (id, name, tool, min) => {
@@ -169,6 +182,7 @@ try {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /案件が停止中/);
   assert.match(r.stdout, /行き先なし/);
+  assert.match(r.stdout, /intake +許可の確認 +→ intake の端末で答える/);
   r = node("team-board.mjs", ["--once", "p"]);
   assert.match(r.stdout, /worker-1 runs/);
   assert.doesNotMatch(r.stdout, /worker-3/);
