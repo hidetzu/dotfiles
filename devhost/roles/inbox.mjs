@@ -20,6 +20,8 @@
 // row, the first holder's token no longer matches, so it cannot remove or move a row that is now someone else's.
 //   inbox list [--target T]                counts by target, state and reason (never the body)
 //   inbox watch [--target T] [--once]      one line per new row
+//   inbox status --json                    the board (team-board.mjs): every project's stop, rows, questions to the owner and
+//                                          open tasks with their times. Reads only; never a body, never a claim token
 //
 // Tasks: what a project took on. A row becomes one (or is added to one) in the same transaction that removes it,
 // so a row is never both gone and unrecorded. Every write names the revision it read (--rev); a stale one is refused.
@@ -905,6 +907,37 @@ const commands = {
       ? db.prepare("SELECT target, state, reason, COUNT(*) AS n FROM items WHERE target = ? GROUP BY target, state, reason ORDER BY target, state, reason").all(targetOf())
       : db.prepare("SELECT target, state, reason, COUNT(*) AS n FROM items GROUP BY target, state, reason ORDER BY target, state, reason").all();
     for (const r of rows) console.log(`${r.target}\t${r.state}\t${oneLine(r.reason)}\t${r.n}`);
+  },
+
+  // Read in one transaction, so a row that moves meanwhile is not seen twice or missed. It changes nothing: a lease that
+  // ended is shown as new, and the next `next` is what puts it back.
+  status() {
+    if (!flags.json) die("give --json");
+    const t = now();
+    const item = (r) => ({ id: r.id, state: r.state === "working" && r.claimed_at < t - leaseMs ? "new" : r.state,
+      trust: r.trust, title: oneLine(r.title), reason: oneLine(r.reason), created_at: r.created_at });
+    db.exec("BEGIN");
+    try {
+      const rows = db.prepare("SELECT id, target, state, trust, title, reason, origin, claimed_at, created_at FROM items ORDER BY id").all();
+      const criteria = db.prepare("SELECT n, text, result FROM criteria WHERE task_id = ? ORDER BY n");
+      const tasks = db.prepare("SELECT id, title, state, assignee, pr, next_step AS next, updated_at FROM tasks WHERE project = ? AND state NOT IN ('done', 'dropped') ORDER BY id");
+      const names = new Set(projects.map((p) => p.name));
+      console.log(JSON.stringify({
+        notice: NOTICE,
+        projects: projects.map((p) => {
+          const s = stopOf(p.name);
+          return {
+            project: p.name,
+            stop: s ? { reason: oneLine(s.reason), at: s.stopped_at, all: s.project === "*" } : null,
+            queue: rows.filter((r) => r.target === p.name).map(item),
+            owner: rows.filter((r) => r.target === "owner" && r.origin === p.name).map(item),
+            tasks: tasks.all(p.name).map((x) => ({ ...x, criteria: criteria.all(x.id) })),
+          };
+        }),
+        // In the owner queue, from no project: the owner says where it goes.
+        unrouted: rows.filter((r) => r.target === "owner" && !names.has(r.origin)).map(item),
+      }));
+    } finally { db.exec("COMMIT"); }
   },
 
   async watch() {

@@ -20,6 +20,7 @@ devhost/roles/ledger.mjs             .claude/roles/ledger.mjs
 devhost/roles/inbox.mjs              .claude/roles/inbox.mjs
 devhost/roles/ledger/roles-inbox.sh  .claude/roles/roles-inbox
 devhost/roles/ledger/roles-admin.sh  .claude/roles/roles-admin
+devhost/roles/team-board.mjs         .claude/roles/team-board.mjs
 devhost/roles/slack-watch.mjs        .claude/roles/slack-watch.mjs
 devhost/roles/roles.md               .claude/roles/roles.md
 devhost/roles/settings/pm.settings.json  .claude/roles/settings/pm.settings.json
