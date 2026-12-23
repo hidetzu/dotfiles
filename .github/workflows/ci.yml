@@ -107,3 +107,4 @@ jobs:
       - run: node devhost/roles/selftest.mjs
       - run: node devhost/roles/inbox-selftest.mjs
       - run: node devhost/roles/slack-watch-selftest.mjs
+      - run: node devhost/roles/team-board-selftest.mjs

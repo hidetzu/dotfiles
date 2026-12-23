@@ -7,6 +7,7 @@
 node devhost/roles/selftest.mjs          # 役の起動と clone。node と git だけで確かめる
 node devhost/roles/inbox-selftest.mjs    # キュー。node（node:sqlite が使える版）だけで確かめる
 node devhost/roles/slack-watch-selftest.mjs   # Slack の watcher。手元の代わりのサーバーで確かめる
+node devhost/roles/team-board-selftest.mjs    # チームの画面。代わりの claude と一時のキューで確かめる
 make deploy ROLE=devhost
 ```
 
@@ -111,6 +112,23 @@ node ~/.claude/roles/start-roles.mjs --intake --remote   # intake も開き、�
 - セッションが終わると、その pane が閉じ、残りの pane が広がる。開いて 2 秒のうちに閉じた pane は、失敗として出す（`claude` が見つからない、ログインしていない、など）。理由は、その役を手で `start-role.mjs` で流すと見える。
 - `--project`、`--remote`、`--dry-run` は `start-role.mjs` と同じ。Codex の役はまとめて起動できない（`start-role.mjs reviewer codex` を流す）。
 
+## チームの詰まりを見る（`team-board.mjs`）
+
+オーナーが自分の端末で開く、読み取り専用の全画面表示。全案件の詰まりと、オーナーの答えを待っているものを出す。
+
+```sh
+node ~/.claude/roles/team-board.mjs                # 全案件
+node ~/.claude/roles/team-board.mjs my-project     # 1 案件から開く
+node ~/.claude/roles/team-board.mjs --once         # 1 回だけ出力
+```
+
+- 見るのは、台帳（`inbox status --json`）、`claude agents --json --all`、dispatcher のサブエージェントの記録の 3 つ。台帳が読めなければ表示を更新せず、ほかの 2 つが読めなければ「不明」と出す。
+- 詰まりは、案件の停止、役の不在、端末での返答待ち、オーナーの答え待ち、30 分以上たまった仕事の順に見る（`team-state.mjs`）。
+- 持ち手は、タスクの状態名（なければ担当）から決める。状態名は自由入力なので、`team-state.mjs` の `HOLDER` にない名前は「不明」と出す。
+- 「動きなし」は台帳の最後の更新からの時間。台帳に書かれない作業は見えない。端末での返答待ちは、始まった時刻が取れないので、画面を開いてからの時間を出す。
+- ワーカーの記録は Claude Code の内部の形で、公式の文書にはない（2.1.355 で確かめた）。版が変わると読めなくなりうる。本文は読まず、名前、最後に使った道具の名前、更新時刻だけを使う。6 時間動きのないものは数えない。
+- 台帳を使っているときは、`inbox status` のある版を `setup-arch.sh` で入れ直してから使う（`docs/roles-ledger.md`）。
+
 ## 役ごとの設定（許可と禁止）
 
 役のセッションに前もって許可すること、禁じることは、Claude Code の設定ファイルで持つ。オーナーが書き、`start-role.mjs` が `--settings` で渡す。セッションの文章（roles.md や AGENTS.md）では持たない。
@@ -193,6 +211,7 @@ cp ~/.claude/roles/settings/intake.settings.json ~/.claude/roles/
 | `inbox watch [--target T] [--once]` | PM | 新しい行ごとに 1 行を出す |
 | `inbox stop <PROJECT\|--all> --reason 文` | オーナー（頼まれたらどの役も） | 案件を止める。止めたあとは、その案件の `next`、`done`、タスクの書き込みを拒む。`add`、`say`、`answer` の行は届き続け、停止中に期限の切れた行は `new` に戻る。`release`、`escalate`、`route`、読むことはできる。オーナーのキューは止まらない。2 回目の `stop` は、最初の理由と時刻を変えない。理由は 200 文字まで |
 | `inbox resume <PROJECT\|--all>` | オーナーだけ | 端末で、案件の名前（`--all` は `all`）を打ち返して再開する。端末がなければ動かない。`resume --all` が外すのは `--all` の停止だけで、案件ごとの停止は残る（`inbox stops` で確かめる） |
+| `inbox status --json` | `team-board.mjs` | 全案件の停止、依頼、オーナー待ち、未完了のタスクを、時刻つきの JSON で出す。読むだけで何も変えない。本文とトークンは出さない |
 | `inbox stops` | 誰でも | 止まっている案件、いつから、理由 |
 | `inbox task new <id> --claim TOKEN [--repo 名前...] [--title 題] [--criterion 文...]` | PM | 取った行をタスクにする。タスクの作成、元の行の出所の記録、行の削除を 1 つのトランザクションで。`--repo` はタスクが触るリポジトリの名前で、触らない依頼（質問、調査）では省く |
 | `inbox task attach <id> --claim TOKEN --to タスク` | PM | 取った行を、未完了のタスクに足す。行は消える |
