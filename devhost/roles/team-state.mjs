@@ -37,7 +37,7 @@ const WAITING = {
 };
 
 // busy | waiting | idle | absent | unknown. A background session may have no process, and then only `state` speaks.
-const sessionOf = (name, sessions, since) => {
+export const sessionOf = (name, sessions, since = () => undefined) => {
   if (!sessions) return { name, status: "unknown" };
   const mine = sessions.filter((s) => s.name === name)
     .map((s) => ({ ...s, status: s.status ?? { blocked: "waiting", working: "busy" }[s.state] }));
@@ -113,8 +113,9 @@ export const judge = (status, sessions, { now, workers = null, since = () => und
 
 // Several teams at once: the ones that wait for the owner first, longest wait first. A stopped project comes late,
 // because the owner stopped it; within one team it comes first, because nothing else there can move.
+// intake (sessionOf("intake", ...)) belongs to no team, so its own wait is told here: while it waits, no answer passes.
 const URGENT = ["waiting", "owner", "absent", "load", "stopped"];
-export const overview = (views, unrouted = [], now = 0) => {
+export const overview = (views, { unrouted = [], intake = { name: "intake", status: "unknown" }, now = 0 } = {}) => {
   const rank = (v) => { const i = URGENT.indexOf(v.found[0]?.kind); return i < 0 ? URGENT.length : i; };
   const teams = [...views].sort((a, b) => rank(a) - rank(b) || (b.found[0]?.ms ?? 0) - (a.found[0]?.ms ?? 0) || a.project.localeCompare(b.project));
   // Everything only the owner can answer, over all teams, in one list.
@@ -122,8 +123,9 @@ export const overview = (views, unrouted = [], now = 0) => {
     ? [{ project: v.project, title: f.what, where: `${v.project}-${f.role} の端末で答える`, ms: f.ms, now: true }]
     : f.kind === "owner" ? f.items.map((i) => ({ project: v.project, title: `${i.ref} ${i.title}`, where: i.where ?? `${v.project}-pm に聞く`, ms: f.now - i.at })) : [])))
     .concat(unrouted.map((r) => ({ project: "行き先なし", title: `#${r.id} ${clean(r.title)}`, where: "intake で渡す先を決める", ms: now - r.created_at })))
+    .concat(intake.status === "waiting" ? [{ project: "intake", title: intake.waitingFor, where: "intake の端末で答える", ms: intake.since === undefined ? null : Math.max(0, now - intake.since), now: true }] : [])
     .sort((a, b) => Number(Boolean(b.now)) - Number(Boolean(a.now)) || (b.ms ?? 0) - (a.ms ?? 0));
-  return { teams, asks };
+  return { teams, asks, intake };
 };
 
 export const ago = (ms) => {

@@ -8,7 +8,7 @@
 // What counts as stuck is team-state.mjs's; this file only draws, and reads the keys.
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { ago, clean, judge, overview, ROLES, STALE_MS } from "./team-state.mjs";
+import { ago, clean, judge, overview, ROLES, sessionOf, STALE_MS } from "./team-state.mjs";
 import { load as read } from "./team-source.mjs";
 
 const EVERY = 5000;
@@ -62,7 +62,7 @@ export const drawAll = (all, { cols, rows, clock, picked, error }) => {
   const top = [[[` ${cell(`全体  ${all.teams.length} 案件`, Math.max(12, cols - 26))}`, "bold"], [clock, "dim"]], rule];
   const foot = [rule, [[" q 終了   r 更新   ↑↓ 案件選択   Enter 案件を開く", "dim"]]];
   if (error) foot.unshift([[` ⚠ ${clean(error)}`, "red"]]);
-  const name = Math.min(28, Math.max(...[...all.teams, ...all.asks].map((v) => width(v.project))) + 2);
+  const name = Math.min(28, Math.max(...[...all.teams, ...all.asks, { project: "intake" }].map((v) => width(v.project))) + 2);
   const teams = all.teams.map((v) => {
     const f = v.found[0];
     const style = !f ? "green" : ["load", "stopped"].includes(f.kind) ? "yellow" : "red";
@@ -72,7 +72,7 @@ export const drawAll = (all, { cols, rows, clock, picked, error }) => {
         [`${crewText(v.crew)}   タスク ${v.tasks.length}`, "dim"], [v.warnings.length ? `   ⚠ ${v.warnings.length}` : "", "yellow"]],
     ];
   });
-  const asks = [[], [[` あなたの答えを待っているもの  ${all.asks.length}件`, "bold"]],
+  const asks = [[[`   ${cell("intake", name)}`, "bold"], SESSION[all.intake.status]], [], [[` あなたの答えを待っているもの  ${all.asks.length}件`, "bold"]],
     ...all.asks.slice(0, 5).map((a) => [[`   ${cell(a.ms == null ? "今" : ago(a.ms), 13)}`, a.now ? "red" : null], [cell(a.project, name)], [a.title], [`  → ${a.where}`, "yellow"]]),
     ...(all.asks.length > 5 ? [[[`   ほか ${all.asks.length - 5} 件`, "dim"]]] : [])];
   const legend = [[], [[" ● 作業中  ○ 手すき  ■ 返答待ち  × いない  ? 不明", "dim"]]];
@@ -158,12 +158,16 @@ const main = async () => {
   let waits = new Map();
   const keyOf = (name, what) => `${name}\n${what ?? ""}`;
   const noteWaits = (now) => {
-    waits = new Map(data.teams.flatMap((d) => d.sessions ?? []).filter((s) => s.status === "waiting" || s.state === "blocked")
+    waits = new Map((data.sessions ?? []).filter((s) => s.status === "waiting" || s.state === "blocked")
       .map((s) => keyOf(s.name, s.waitingFor)).map((k) => [k, waits.get(k) ?? now]));
   };
   // screen: all -> team -> task. project is the picked team on the first and the open one on the others.
   let data = null, error = "", project = args[0], selected, screen = project ? "team" : "all";
-  const all = () => overview(data.teams.map((d) => judge(d.status, d.sessions, { now: Date.now(), workers: d.workers, since: (n, w) => waits.get(keyOf(n, w)) })), data.unrouted, Date.now());
+  const all = () => {
+    const now = Date.now(), since = (n, w) => waits.get(keyOf(n, w));
+    return overview(data.teams.map((d) => judge(d.status, d.sessions, { now, workers: d.workers, since })),
+      { unrouted: data.unrouted, intake: sessionOf("intake", data.sessions, since), now });
+  };
   const time = () => new Date().toLocaleTimeString("ja-JP", { hour12: false });
   const lines = (a, size) => (screen === "all" ? drawAll(a, { ...size, picked: project, error })
     : draw(a.teams.find((v) => v.project === project), { ...size, selected, open: screen === "task", error }));

@@ -84,6 +84,7 @@ export const load = async () => {
   const [ledger, sessions] = await Promise.all([readStatus(), readSessions()]);
   return {
     unrouted: ledger.unrouted ?? [],
+    sessions,
     teams: ledger.projects.map((status) => ({ status, sessions,
       workers: readWorkers(sessions?.find((s) => s.name === `${status.project}-dispatcher` && s.pid)) })),
   };
