@@ -7,8 +7,8 @@ brew "fzf"
 brew "fd"
 brew "ripgrep"
 brew "yazi"
-# 手元で設定ファイルを触る程度の nvim (treesitter のパーサを入れるのに tree-sitter-cli が要る)
-brew "neovim", args: ["HEAD"]
+# 手元で設定ファイルを触る程度の nvim。devhost (pacman) と同じ正式版に揃える (treesitter のパーサを入れるのに tree-sitter-cli が要る)
+brew "neovim"
 brew "tree-sitter-cli"
 # devhost の mux サーバーと同じビルドに揃えるため nightly（wezterm-match で確かめる）
 cask "wezterm@nightly"
